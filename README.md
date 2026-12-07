@@ -94,6 +94,19 @@ python3 main.py lessons   # fixes it learned from past failures
 
 See [SECURITY.md](SECURITY.md) for the full security notes.
 
+## What is kept out of the repository
+
+To keep your data safe, Argus never commits engagement data:
+
+| Not in the repo | Where it stays |
+|---|---|
+| `evidence/` - logs, screenshots, cookies, hashes, dumps | Your machine only |
+| `scope.json` - your real target list | Your machine only (only `scope.example.json` is published) |
+| Session notes, handoff files, archives | Your machine only |
+
+API keys are read from environment variables, never from files in the repo.
+If you fork this project, keep it private while it contains engagement notes.
+
 ---
 
 ## Want the technical details?
