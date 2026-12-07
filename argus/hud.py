@@ -3,8 +3,9 @@
 Argus desktop HUD: always-on-top control widget for the pentest agent.
 
 tkinter-based, zero extra dependencies:
+- gradient header with a rounded status pill
 - target input + RUN / STOP
-- live agent output stream
+- live agent output stream with color-coded lines
 - findings / flag panel
 - memory viewer
 """
@@ -19,92 +20,196 @@ from typing import Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 
-BG = "#0d1117"
-BG_PANEL = "#161b22"
+# Palette
+BG = "#0b1020"
+BG_PANEL = "#111a2e"
+BG_INPUT = "#0e1626"
+BORDER = "#1f2b45"
 FG = "#e6edf3"
-FG_DIM = "#8b949e"
-ACCENT = "#58a6ff"
-GREEN = "#3fb950"
-RED = "#f85149"
-YELLOW = "#d29922"
+FG_DIM = "#7d8aa5"
+CYAN = "#22d3ee"
+PURPLE = "#a78bfa"
+GREEN = "#34d399"
+RED = "#f87171"
+AMBER = "#fbbf24"
+HEADER_FROM = "#0e1a33"
+HEADER_TO = "#1b1040"
+
+
+class HoverButton:
+    """Flat label button with hover feedback."""
+
+    def __init__(self, parent, tk, text: str, command, color: str = FG, bg: str = BG_PANEL, hover: str = "#1b2a47"):
+        self.tk = tk
+        self.color = color
+        self.bg = bg
+        self.hover = hover
+        self.command = command
+        self.frame = tk.Frame(parent, bg=bg, cursor="hand2")
+        self.label = tk.Label(
+            self.frame, text=text, font=("TkFixedFont", 10, "bold"), fg=color, bg=bg,
+            padx=12, pady=6, cursor="hand2",
+        )
+        self.label.pack()
+        for w in (self.frame, self.label):
+            w.bind("<Button-1>", lambda _e: self.command())
+            w.bind("<Enter>", lambda _e: self._paint(self.hover))
+            w.bind("<Leave>", lambda _e: self._paint(self.bg))
+
+    def _paint(self, color: str) -> None:
+        self.frame.configure(bg=color)
+        self.label.configure(bg=color)
+
+    def pack(self, **kw):
+        self.frame.pack(**kw)
+        return self
+
+    def set_enabled(self, enabled: bool) -> None:
+        state = "normal" if enabled else "disabled"
+        fg = self.color if enabled else FG_DIM
+        self.label.configure(fg=fg, cursor="hand2" if enabled else "arrow")
+        self.command = self.command if enabled else (lambda: None)
+
+    def configure_text(self, text: str) -> None:
+        self.label.configure(text=text)
 
 
 class ArgusHUD:
     def __init__(self) -> None:
         import tkinter as tk
-        from tkinter import font, scrolledtext
+        from tkinter import font
 
         self.tk = tk
         self.root = tk.Tk()
         self.root.title("Argus HUD")
         self.root.configure(bg=BG)
         self.root.attributes("-topmost", True)
-        w, h = 560, 660
-        sw = self.root.winfo_screenwidth()
-        self.root.geometry(f"{w}x{h}+{sw - w - 40}+60")
-        self.root.minsize(420, 420)
+        w, h = 600, 720
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        self.root.geometry(f"{w}x{h}+{sw - w - 36}+60")
+        self.root.minsize(480, 480)
 
         mono = font.nametofont("TkFixedFont").actual("family")
+        self.mono = mono
 
-        # ---- header
-        header = tk.Frame(self.root, bg=BG)
-        header.pack(fill="x", padx=10, pady=(10, 4))
-        tk.Label(header, text="ARGUS", font=(mono, 18, "bold"), fg=ACCENT, bg=BG).pack(side="left")
-        tk.Label(header, text=" HUD", font=(mono, 12), fg=FG_DIM, bg=BG).pack(side="left")
-        self.status = tk.Label(header, text="● IDLE", font=(mono, 11, "bold"), fg=FG_DIM, bg=BG)
-        self.status.pack(side="right")
-
-        # ---- target row
-        row = tk.Frame(self.root, bg=BG)
-        row.pack(fill="x", padx=10, pady=4)
-        tk.Label(row, text="target", font=(mono, 10), fg=FG_DIM, bg=BG).pack(side="left")
-        self.target = tk.Entry(row, font=(mono, 11), bg=BG_PANEL, fg=FG, insertbackground=FG, relief="flat")
-        self.target.insert(0, "127.0.0.1")
-        self.target.pack(side="left", fill="x", expand=True, padx=6, ipady=3)
-
-        # ---- buttons
-        btns = tk.Frame(self.root, bg=BG)
-        btns.pack(fill="x", padx=10, pady=4)
-        self.run_btn = self._button(btns, "▶ RUN", self.run_agent, GREEN)
-        self.stop_btn = self._button(btns, "■ STOP", self.stop_agent, RED)
-        self._button(btns, "MEMORY", self.show_memory, ACCENT)
-        self._button(btns, "CLEAR", self.clear_log, FG_DIM)
-        self._button(btns, "QUIT", self.root.destroy, FG_DIM)
-        self.stop_btn.configure(state="disabled")
-
-        # ---- log
-        tk.Label(self.root, text="activity", font=(mono, 10), fg=FG_DIM, bg=BG, anchor="w").pack(fill="x", padx=10)
-        self.log = scrolledtext.ScrolledText(
-            self.root, height=20, font=(mono, 9), bg=BG_PANEL, fg=FG, insertbackground=FG,
-            relief="flat", wrap="word", state="disabled",
-        )
-        self.log.pack(fill="both", expand=True, padx=10, pady=(2, 6))
-        for tag, color in (("ok", GREEN), ("err", RED), ("warn", YELLOW), ("info", ACCENT), ("dim", FG_DIM)):
-            self.log.tag_configure(tag, foreground=color)
-
-        # ---- findings
-        tk.Label(self.root, text="findings", font=(mono, 10), fg=FG_DIM, bg=BG, anchor="w").pack(fill="x", padx=10)
-        self.findings = tk.Text(
-            self.root, height=7, font=(mono, 9), bg=BG_PANEL, fg=GREEN, relief="flat", wrap="word", state="disabled",
-        )
-        self.findings.pack(fill="x", padx=10, pady=(2, 10))
+        self._build_header()
+        self._build_target_row()
+        self._build_buttons()
+        self._build_log()
+        self._build_findings()
+        self._build_footer()
 
         self.proc: Optional[subprocess.Popen] = None
         self.queue: "queue.Queue[str]" = queue.Queue()
         self.flag_seen = False
         self.root.after(100, self._poll)
-        self._append("Argus HUD ready. Enter a target and press RUN.\n", "info")
+        self._append("Argus ready. Enter a target and press RUN.\n", "info")
+
+    # ---------------------------------------------------------------- layout
+    def _build_header(self) -> None:
+        tk = self.tk
+        height = 76
+        canvas = tk.Canvas(self.root, height=height, bg=BG, highlightthickness=0)
+        canvas.pack(fill="x")
+        steps = 120
+        for i in range(steps):
+            t = i / (steps - 1)
+            r = int(int(HEADER_FROM[1:3], 16) * (1 - t) + int(HEADER_TO[1:3], 16) * t)
+            g = int(int(HEADER_FROM[3:5], 16) * (1 - t) + int(HEADER_TO[3:5], 16) * t)
+            b = int(int(HEADER_FROM[5:7], 16) * (1 - t) + int(HEADER_TO[5:7], 16) * t)
+            color = f"#{r:02x}{g:02x}{b:02x}"
+            canvas.create_rectangle(i * 10, 0, (i + 1) * 10 + 1, height, fill=color, outline=color)
+        canvas.create_text(20, 24, text="◈ ARGUS", anchor="w", fill=CYAN, font=(self.mono, 20, "bold"))
+        canvas.create_text(150, 27, text="AUTONOMOUS PENTEST AGENT", anchor="w", fill=FG_DIM, font=(self.mono, 8))
+        canvas.create_text(20, 52, text="v2 · planner · validator · evidence", anchor="w", fill=FG_DIM, font=(self.mono, 8))
+
+        # rounded status pill
+        self._pill = canvas
+        self._pill_shape = None
+        self._pill_text = canvas.create_text(540, 24, text="● IDLE", anchor="center", fill=FG_DIM, font=(self.mono, 10, "bold"))
+        self._draw_pill(BG_PANEL, FG_DIM)
+
+    def _draw_pill(self, color: str, text_color: str) -> None:
+        c = self._pill
+        if self._pill_shape:
+            c.delete(self._pill_shape[0], self._pill_shape[1])
+        c.create_polygon(
+            500, 10, 580, 10, 586, 16, 586, 32, 580, 38, 500, 38, 494, 32, 494, 16,
+            fill=color, outline="", smooth=True,
+        )
+        self._pill_shape = (c.find_all()[-1], c.find_all()[-1])
+        c.itemconfigure(self._pill_text, fill=text_color)
+
+    def _build_target_row(self) -> None:
+        tk = self.tk
+        row = tk.Frame(self.root, bg=BG)
+        row.pack(fill="x", padx=16, pady=(10, 6))
+        tk.Label(row, text="TARGET", font=(self.mono, 8, "bold"), fg=FG_DIM, bg=BG).pack(side="left")
+        wrap = tk.Frame(row, bg=BORDER, padx=1, pady=1)
+        wrap.pack(side="left", fill="x", expand=True, padx=8)
+        self.target = tk.Entry(
+            wrap, font=(self.mono, 12), bg=BG_INPUT, fg=FG, insertbackground=CYAN, relief="flat", bd=6,
+        )
+        self.target.insert(0, "127.0.0.1")
+        self.target.pack(fill="x")
+        self.target.bind("<Return>", lambda _e: self.run_agent())
+
+    def _build_buttons(self) -> None:
+        row = self.tk.Frame(self.root, bg=BG)
+        row.pack(fill="x", padx=16, pady=(2, 8))
+        self.run_btn = HoverButton(row, self.tk, "▶ RUN", self.run_agent, GREEN).pack(side="left", padx=(0, 6))
+        self.stop_btn = HoverButton(row, self.tk, "■ STOP", self.stop_agent, RED).pack(side="left", padx=(0, 6))
+        HoverButton(row, self.tk, "◍ MEMORY", self.show_memory, CYAN).pack(side="left", padx=(0, 6))
+        HoverButton(row, self.tk, "⌫ CLEAR", self.clear_log, FG_DIM).pack(side="left", padx=(0, 6))
+        HoverButton(row, self.tk, "✕ QUIT", self.root.destroy, FG_DIM).pack(side="right")
+        self.stop_btn.set_enabled(False)
+
+    def _section(self, title: str) -> None:
+        self.tk.Label(
+            self.root, text=title.upper(), font=(self.mono, 8, "bold"), fg=FG_DIM, bg=BG, anchor="w",
+        ).pack(fill="x", padx=16, pady=(4, 2))
+
+    def _build_log(self) -> None:
+        tk = self.tk
+        self._section("activity")
+        frame = tk.Frame(self.root, bg=BORDER, padx=1, pady=1)
+        frame.pack(fill="both", expand=True, padx=16)
+        self.log = tk.Text(
+            frame, height=18, font=(self.mono, 9), bg=BG_PANEL, fg=FG, insertbackground=FG,
+            relief="flat", wrap="word", state="disabled", padx=8, pady=6,
+        )
+        scroll = tk.Scrollbar(frame, command=self.log.yview, bg=BG_PANEL, troughcolor=BG_PANEL, relief="flat", bd=0)
+        self.log.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.log.pack(fill="both", expand=True)
+        for tag, color in (("ok", GREEN), ("err", RED), ("warn", AMBER), ("info", CYAN), ("dim", FG_DIM)):
+            self.log.tag_configure(tag, foreground=color)
+        self.log.tag_configure("flag", foreground=GREEN, font=(self.mono, 10, "bold"))
+
+    def _build_findings(self) -> None:
+        tk = self.tk
+        self._section("findings")
+        frame = tk.Frame(self.root, bg=BORDER, padx=1, pady=1)
+        frame.pack(fill="x", padx=16, pady=(0, 8))
+        inner = tk.Frame(frame, bg=BG_PANEL)
+        inner.pack(fill="x")
+        tk.Frame(inner, bg=GREEN, width=3).pack(side="left", fill="y")
+        self.findings = tk.Text(
+            inner, height=5, font=(self.mono, 9), bg=BG_PANEL, fg=GREEN, relief="flat",
+            wrap="word", state="disabled", padx=8, pady=6,
+        )
+        self.findings.pack(side="left", fill="x", expand=True)
+
+    def _build_footer(self) -> None:
+        bar = self.tk.Frame(self.root, bg=BG_PANEL, height=24)
+        bar.pack(fill="x", side="bottom")
+        self.footer = self.tk.Label(
+            bar, text="scope-gated · approval-gated · evidence-first", font=(self.mono, 8),
+            fg=FG_DIM, bg=BG_PANEL, anchor="w", padx=10,
+        )
+        self.footer.pack(fill="x")
 
     # ---------------------------------------------------------------- widgets
-    def _button(self, parent, label: str, cmd, color: str):
-        b = self.tk.Button(
-            parent, text=label, command=cmd, font=("TkFixedFont", 10, "bold"),
-            bg=BG_PANEL, fg=color, activebackground=BG, activeforeground=color,
-            relief="flat", padx=10, pady=4,
-        )
-        b.pack(side="left", padx=(0, 6))
-        return b
-
     def _append(self, text: str, tag: str = "") -> None:
         self.log.configure(state="normal")
         self.log.insert("end", text, tag)
@@ -118,7 +223,7 @@ class ArgusHUD:
         self.findings.configure(state="disabled")
 
     def _set_status(self, text: str, color: str) -> None:
-        self.status.configure(text=text, fg=color)
+        self._pill.itemconfigure(self._pill_text, text=text, fill=color)
 
     # ----------------------------------------------------------------- agent
     def run_agent(self) -> None:
@@ -130,9 +235,10 @@ class ArgusHUD:
             return
         self.clear_log()
         self.flag_seen = False
-        self._set_status("● RUNNING", YELLOW)
-        self.run_btn.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
+        self._set_status("● RUNNING", AMBER)
+        self.run_btn.set_enabled(False)
+        self.stop_btn.set_enabled(True)
+        self.footer.configure(text=f"running against {target}")
         self._append(f"$ argus agent {target} --yes\n\n", "dim")
 
         cmd = [sys.executable, str(ROOT / "main.py"), "agent", target, "--yes", "--max-steps", "60"]
@@ -160,8 +266,9 @@ class ArgusHUD:
                 if line.startswith("__EXIT__"):
                     code = line.replace("__EXIT__", "")
                     self.proc = None
-                    self.run_btn.configure(state="normal")
-                    self.stop_btn.configure(state="disabled")
+                    self.run_btn.set_enabled(True)
+                    self.stop_btn.set_enabled(False)
+                    self.footer.configure(text="scope-gated · approval-gated · evidence-first")
                     if self.flag_seen:
                         self._set_status("● FLAG FOUND", GREEN)
                     elif code == "0":
@@ -172,13 +279,15 @@ class ArgusHUD:
                     continue
                 tag = ""
                 if line.startswith("[*] FLAG") or "Validated findings" in line:
-                    tag = "ok"
+                    tag = "flag"
                     self.flag_seen = True
                     self.findings_line(line)
                 elif "FAILED" in line or "failed" in line.lower():
                     tag = "err"
                 elif "needs_approval" in line.lower() or "APPROVE" in line:
                     tag = "warn"
+                elif line.strip().startswith("["):
+                    tag = "info"
                 self._append(line, tag)
         except queue.Empty:
             pass
