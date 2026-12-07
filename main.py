@@ -337,6 +337,8 @@ def main():
 
     sub.add_parser("memory", help="Show recent runs and facts")
 
+    sub.add_parser("hud", help="Launch the always-on-top desktop HUD (tkinter)")
+
     args = parser.parse_args()
 
     store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
@@ -351,6 +353,11 @@ def main():
 
     if args.cmd == "memory":
         return cmd_memory()
+
+    if args.cmd == "hud":
+        from argus.hud import run_hud
+
+        return run_hud()
 
     approved = getattr(args, "approve", False)
 
