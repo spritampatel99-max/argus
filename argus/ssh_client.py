@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""
+SSH session: remote shell hands for lab machines (e.g. THM Linux PrivEsc Arena).
+
+Uses sshpass when a password is configured, otherwise ssh with a key/agent.
+Every command is recorded as Task/Result evidence.
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+from typing import List, Optional
+
+from .evidence import EvidenceStore
+from .protocol import Result, Task
+from .safety import safe_slug
+
+
+class SshSession:
+    def __init__(
+        self,
+        store: EvidenceStore,
+        host: str,
+        user: str,
+        password: Optional[str] = None,
+        keyfile: Optional[str] = None,
+        port: int = 22,
+        timeout: int = 30,
+    ):
+        self.store = store
+        self.host = host
+        self.user = user
+        self.password = password
+        self.keyfile = keyfile
+        self.port = port
+        self.timeout = timeout
+
+    def _task(self, cmd: str) -> Task:
+        task = Task.new("ssh_exec", self.host, {"cmd": cmd[:300]})
+        self.store.save_task(task)
+        return task
+
+    def _finish(self, result: Result) -> Result:
+        self.store.save_result(result)
+        return result
+
+    def _base_cmd(self) -> Optional[List[str]]:
+        ssh = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+               "-o", f"ConnectTimeout=10", "-p", str(self.port)]
+        if self.keyfile:
+            ssh += ["-i", self.keyfile]
+        if self.password:
+            if not shutil.which("sshpass"):
+                return None
+            return ["sshpass", "-p", self.password] + ssh + [f"{self.user}@{self.host}"]
+        return ssh + [f"{self.user}@{self.host}"]
+
+    def exec(self, cmd: str, timeout: Optional[int] = None) -> Result:
+        task = self._task(cmd)
+        base = self._base_cmd()
+        if base is None:
+            return self._finish(Result(task_id=task.task_id, status="failed", summary="sshpass not installed for password SSH."))
+        try:
+            proc = subprocess.run(base + [cmd], capture_output=True, text=True, timeout=timeout or self.timeout)
+            out = (proc.stdout or "") + (proc.stderr or "")
+            log = self.store.save_log(f"ssh_{safe_slug(cmd)}", out)
+            status = "success" if proc.returncode == 0 else "failed"
+            return self._finish(
+                Result(
+                    task_id=task.task_id,
+                    status=status,
+                    summary=f"ssh {self.user}@{self.host} exit={proc.returncode}: {cmd[:80]}",
+                    data={"cmd": cmd, "returncode": proc.returncode, "log_file": str(log), "text": out[:8000]},
+                    evidence_files=[str(log)],
+                )
+            )
+        except subprocess.TimeoutExpired:
+            return self._finish(Result(task_id=task.task_id, status="failed", summary=f"SSH timeout: {cmd[:80]}"))
+        except Exception as e:
+            return self._finish(Result(task_id=task.task_id, status="failed", summary=f"SSH error: {e}"))

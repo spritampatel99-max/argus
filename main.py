@@ -19,6 +19,7 @@ from argus.llm import LLMClient
 from argus.memory import Memory
 from argus.planner import Context, Planner
 from argus.registry import Tool, ToolRegistry
+from argus.ssh_client import SshSession
 from argus.safety import requires_approval as _requires_approval
 from argus.skills.advisor import LLMAdvisorSkill
 from argus.skills.ad import AdEnumSkill
@@ -27,6 +28,7 @@ from argus.skills.dvwa import DvwaSkill
 from argus.skills.privesc import PrivescSkill
 from argus.skills.recon import ReconSkill, WebDetectSkill
 from argus.skills.report import build_report
+from argus.skills.ssh_privesc import SshPrivescSkill
 from argus.skills.upload import UploadRceSkill
 from argus.skills.web_enum import DirEnumSkill, SqliSkill
 from argus.skills.web_probes import (
@@ -205,7 +207,7 @@ def build_registry(store: EvidenceStore, approved: bool):
 
 def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
               llm_url: str | None = None, llm_model: str | None = None, llm_key: str | None = None,
-              nuclei: bool = False) -> int:
+              nuclei: bool = False, ssh_creds: str | None = None) -> int:
     store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
     memory = Memory(store.base_dir / "memory.db")
     registry, browser, desktop = build_registry(store, approved=yes)
@@ -244,6 +246,20 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
     ]
     if nuclei:
         skills.insert(4, NucleiSkill())
+    if ssh_creds and ":" in ssh_creds:
+        user, passwd = ssh_creds.split(":", 1)
+        ssh = SshSession(store, target, user, passwd)
+        registry.register(
+            Tool(
+                name="ssh_exec",
+                category="cli",
+                description="Run a command over SSH.",
+                handler=lambda t, p: ssh.exec(p["cmd"]),
+            )
+        )
+        ctx.set_fact("ssh_target", f"{user}@{target}")
+        skills.append(SshPrivescSkill())
+        print(f"[*] SSH enumeration enabled for {user}@{target}")
     llm = LLMClient(base_url=llm_url, model=llm_model, api_key=llm_key)
     if llm.available():
         print(f"[*] LLM brain enabled: {llm.model} @ {llm.base_url}")
@@ -344,6 +360,7 @@ def main():
     p_agent.add_argument("--llm-model", default=None, help="Model name for the LLM brain")
     p_agent.add_argument("--llm-key", default=None, help="API key for the LLM endpoint (optional)")
     p_agent.add_argument("--nuclei", action="store_true", help="Also run Nuclei template scan (slower)")
+    p_agent.add_argument("--ssh-creds", default=None, help="user:password for SSH enumeration (e.g. user:password)")
 
     sub.add_parser("memory", help="Show recent runs and facts")
 
@@ -359,7 +376,7 @@ def main():
         return 0
 
     if args.cmd == "agent":
-        return cmd_agent(args.target, args.max_steps, args.yes, args.llm_url, args.llm_model, args.llm_key, args.nuclei)
+        return cmd_agent(args.target, args.max_steps, args.yes, args.llm_url, args.llm_model, args.llm_key, args.nuclei, args.ssh_creds)
 
     if args.cmd == "memory":
         return cmd_memory()
