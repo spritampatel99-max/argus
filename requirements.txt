@@ -1,4 +1,16 @@
-pyautogui
-pytesseract
-playwright
-pillow
+# Argus 3.0 Python dependencies
+# Install with:  pip3 install --break-system-packages -r requirements.txt
+# (or inside a venv: python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt)
+
+# --- core (used by the agent) ---
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+Pillow>=10.0.0
+pytesseract>=0.3.10
+
+# --- browser + desktop hands ---
+selenium>=4.15.0
+pyautogui>=0.9.54
+
+# --- optional: browser automation backend (HTTP fallback works without it) ---
+playwright>=1.40.0

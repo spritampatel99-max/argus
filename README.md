@@ -44,6 +44,11 @@ If you only want to run single commands, you can also use Argus' CLI directly
 ## Quick start (beginner friendly)
 
 ```bash
+# 0. Install dependencies (audits your device first, then installs)
+bash scripts/install.sh          # asks before installing
+bash scripts/install.sh --yes    # install without asking
+bash scripts/install.sh --ollama # also install Ollama + a model that fits your hardware
+
 # 1. Go to the project
 cd argus
 
