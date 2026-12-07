@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+"""
+Argus CLI entrypoint (Brain + optional GUI actions).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from argus.brain import Brain
+from argus.browser import BrowserSession
+from argus.desktop_browser import DesktopBrowser
+from argus.evidence import EvidenceStore
+from argus.gui_agent import GuiAgent
+from argus.http_client import HttpSession
+from argus.llm import LLMClient
+from argus.memory import Memory
+from argus.planner import Context, Planner
+from argus.registry import Tool, ToolRegistry
+from argus.safety import requires_approval as _requires_approval
+from argus.skills.advisor import LLMAdvisorSkill
+from argus.skills.ad import AdEnumSkill
+from argus.skills.auth import AuthProbeSkill, JwtSkill
+from argus.skills.dvwa import DvwaSkill
+from argus.skills.privesc import PrivescSkill
+from argus.skills.recon import ReconSkill, WebDetectSkill
+from argus.skills.report import build_report
+from argus.skills.upload import UploadRceSkill
+from argus.skills.web_enum import DirEnumSkill, SqliSkill
+from argus.skills.web_probes import (
+    IdorSkill,
+    LfiSkill,
+    NucleiSkill,
+    SsrfSkill,
+    SurfaceSkill,
+    XssSkill,
+)
+
+
+def print_result(res):
+    print(f"[{res.status.upper()}] {res.summary}")
+    if res.evidence_files:
+        for f in res.evidence_files:
+            print(f"  evidence: {f}")
+    if res.data:
+        for k, v in res.data.items():
+            if k == "log_file":
+                continue
+            text = str(v)
+            if len(text) > 800:
+                text = f"{text[:800]}... ({len(str(v))} chars)"
+            print(f"  {k}: {text}")
+
+
+def confirm_approval(action: str, target: str) -> bool:
+    try:
+        ans = input(f"APPROVE: {action} against {target}? (y/n): ").strip().lower()
+    except EOFError:
+        return False
+    return ans == "y"
+
+
+def cmd_status(store: EvidenceStore):
+    import shutil
+
+    print("Argus status")
+    print(f"- evidence dir: {store.base_dir}")
+    print(f"- python: {sys.version.split()[0]}")
+    print(f"- nmap: {'yes' if shutil.which('nmap') else 'no'}")
+    print(f"- ffuf: {'yes' if shutil.which('ffuf') else 'no'}")
+    print(f"- curl: {'yes' if shutil.which('curl') else 'no'}")
+    print(f"- ping: {'yes' if shutil.which('ping') else 'no'}")
+    print(f"- sqlmap: {'yes' if shutil.which('sqlmap') else 'no'}")
+    shot = next((t for t in ("scrot", "gnome-screenshot", "import") if shutil.which(t)), None)
+    print(f"- screenshot tool: {shot or 'no'}")
+    chrome = next((t for t in ("chromium", "chromium-browser", "google-chrome") if shutil.which(t)), None)
+    print(f"- browser: {chrome or 'no'}")
+    print(f"- DISPLAY: {os.environ.get('DISPLAY') or '<unset>'}")
+    try:
+        import playwright  # noqa: F401
+        print("- playwright: yes")
+    except Exception:
+        print("- playwright: no")
+
+
+def build_registry(store: EvidenceStore, approved: bool):
+    """Wire every capability into one registry the planner dispatches through."""
+    brain = Brain(store, approved=approved)
+    browser = BrowserSession(store, approved=approved)
+    desktop = DesktopBrowser(store, approved=approved)
+    http = HttpSession(store, approved=approved)
+    registry = ToolRegistry(approved=approved)
+
+    def reg(name, category, description, handler, needs_target=True):
+        registry.register(
+            Tool(
+                name=name,
+                category=category,
+                description=description,
+                handler=handler,
+                requires_approval=_requires_approval(name),
+                needs_target=needs_target,
+            )
+        )
+
+    # CLI tools
+    reg("ping", "cli", "Ping a host.", lambda target, params: brain.ping(target))
+    reg("nmap", "cli", "Nmap service scan (top 100 ports).", lambda target, params: brain.nmap(target))
+    reg("curl", "cli", "Fetch a URL.", lambda target, params: brain.curl_url(params.get("url", target)))
+    reg(
+        "ffuf",
+        "cli",
+        "Fuzz a URL path.",
+        lambda target, params: brain.ffuf(
+            params.get("url", target),
+            params.get("wordlist", "/usr/share/wordlists/dirb/common.txt"),
+        ),
+    )
+    reg("sqlmap", "cli", "SQL injection scan (approval).", lambda target, params: brain.sqlmap(params.get("url", target)))
+    reg(
+        "nuclei",
+        "cli",
+        "Nuclei template scan.",
+        lambda target, params: brain.run_command(
+            ["nuclei", "-u", params.get("url", target), "-silent", "-severity", "low,medium,high,critical"],
+            "nuclei",
+            target,
+            {"url": params.get("url", target)},
+        ),
+    )
+
+    # Browser hands (Selenium, HTTP fallback)
+    reg("browser_open", "browser", "Open a URL in the browser.", lambda target, params: browser.goto(params.get("url", target)))
+    reg("browser_text", "browser", "Read the current page text.", lambda target, params: browser.text(params.get("url")))
+    reg("browser_links", "browser", "List links and forms on the page.", lambda target, params: browser.links())
+    reg("browser_screenshot", "browser", "Screenshot the page.", lambda target, params: browser.screenshot(params.get("label", "page")))
+    reg("browser_click", "browser", "Click an element (approval).", lambda target, params: browser.click(params["selector"], approved=approved))
+    reg("browser_type", "browser", "Fill a field (approval).", lambda target, params: browser.fill(params["selector"], params["value"], approved=approved))
+    reg("browser_submit", "browser", "Submit a form (approval).", lambda target, params: browser.submit(params.get("selector", "form"), approved=approved))
+    reg("browser_cookies", "browser", "Read browser cookies.", lambda target, params: browser.cookies())
+    reg(
+        "browser_cookie_set",
+        "browser",
+        "Set a browser cookie.",
+        lambda target, params: browser.set_cookie(params["name"], params["value"], params.get("domain", ""), approved=approved),
+    )
+    reg("browser_evaluate", "browser", "Run JavaScript in the page (approval).", lambda target, params: browser.evaluate(params["js"], approved=approved))
+
+    # HTTP hands (cookie-preserving requests session)
+    reg("http_get", "browser", "HTTP GET with session cookies.", lambda target, params: http.get(params.get("url", target)))
+    reg(
+        "http_post",
+        "browser",
+        "HTTP POST with session cookies (approval).",
+        lambda target, params: http.post(params.get("url", target), params.get("data", {}), approved=approved),
+    )
+    reg(
+        "http_cookie_set",
+        "browser",
+        "Set a session cookie.",
+        lambda target, params: http.set_cookie(params["name"], params["value"], params.get("domain", "")),
+        needs_target=False,
+    )
+    reg("http_cookies", "browser", "List session cookies.", lambda target, params: http.cookies(), needs_target=False)
+    reg(
+        "http_upload",
+        "browser",
+        "Multipart file upload (approval).",
+        lambda target, params: http.upload(
+            params.get("url", target),
+            params["field"],
+            params["filename"],
+            params["content"],
+            params.get("content_type", "application/octet-stream"),
+        ),
+    )
+    reg(
+        "smb_enum",
+        "cli",
+        "SMB/AD enumeration with enum4linux.",
+        lambda target, params: brain.run_command(["timeout", "100", "enum4linux", "-a", target], "smb_enum", target),
+    )
+
+    # Desktop GUI hands: real Chromium window driven by xdotool
+    reg("desktop_browser_open", "gui", "Open a Chromium window on the desktop.", lambda target, params: desktop.open(params.get("url", target)))
+    reg("desktop_type", "gui", "Type text into the focused browser window (approval).", lambda target, params: desktop.type_text(params["text"], approved=approved))
+    reg("desktop_key", "gui", "Press keys in the browser window (approval).", lambda target, params: desktop.key(params["keys"], approved=approved))
+    reg("desktop_click", "gui", "Click at desktop coordinates (approval).", lambda target, params: desktop.click(params["x"], params["y"], approved=approved))
+    reg("desktop_screenshot", "gui", "Screenshot the desktop.", lambda target, params: desktop.screenshot(params.get("label", "gui")), needs_target=False)
+    reg("desktop_window_title", "gui", "Read the browser window title.", lambda target, params: desktop.window_title(), needs_target=False)
+    return registry, browser, desktop
+
+
+def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
+              llm_url: str | None = None, llm_model: str | None = None, llm_key: str | None = None,
+              nuclei: bool = False) -> int:
+    store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
+    memory = Memory(store.base_dir / "memory.db")
+    registry, browser, desktop = build_registry(store, approved=yes)
+
+    # Validated-engagement memory: surface earlier solves for this target/goal.
+    prior = memory.solve_search(target)
+    if prior:
+        print(f"[*] {len(prior)} prior solve(s) in memory for {target}:")
+        for solve in prior[:3]:
+            print(f"    - {solve['summary'][:160]}")
+
+    ctx = Context(
+        goal=f"Pentest {target}, map the app, extract flags",
+        target=target,
+        memory=memory,
+        store=store,
+        registry=registry,
+        approved=yes,
+    )
+    skills = [
+        ReconSkill(),
+        WebDetectSkill(),
+        DirEnumSkill(),
+        SurfaceSkill(),
+        DvwaSkill(),
+        SqliSkill(),
+        XssSkill(),
+        LfiSkill(),
+        IdorSkill(),
+        SsrfSkill(),
+        UploadRceSkill(),
+        AuthProbeSkill(),
+        JwtSkill(),
+        PrivescSkill(),
+        AdEnumSkill(),
+    ]
+    if nuclei:
+        skills.insert(4, NucleiSkill())
+    llm = LLMClient(base_url=llm_url, model=llm_model, api_key=llm_key)
+    if llm.available():
+        print(f"[*] LLM brain enabled: {llm.model} @ {llm.base_url}")
+        skills.append(LLMAdvisorSkill(llm))
+
+    def on_step(skill, proposal, result):
+        print(f"[{skill.name}] {proposal['tool']} -> [{result.status.upper()}] {result.summary[:160]}")
+
+    planner = Planner(ctx, skills, max_steps=max_steps, on_step=on_step)
+    outcome = planner.run()
+    browser.close()
+    desktop.close()
+    report = build_report(ctx)
+    print()
+    print(f"[*] Run {outcome['run_id']}: {outcome['status']} after {outcome['steps']} steps")
+    print(f"[*] Task tree: {outcome.get('task_tree')}")
+    val = outcome.get("validation", {})
+    if val.get("validated"):
+        print(f"[*] Validated findings: {val['validated']}")
+    if ctx.fact("flag"):
+        print(f"[*] FLAG: {ctx.fact('flag')}")
+    elif ctx.fact("flags"):
+        print(f"[*] FLAGS: {ctx.fact('flags')}")
+    print(f"[*] Report: {report}")
+    memory.close()
+    return 0
+
+
+def cmd_memory() -> int:
+    store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
+    memory = Memory(store.base_dir / "memory.db")
+    runs = memory.recent_runs()
+    print("Recent runs:")
+    if not runs:
+        print("  (none)")
+    for r in runs:
+        print(f"  - {r['run_id']} [{r['status']}] {r['target']} :: {r['goal']}")
+    print("\nRecent facts:")
+    for f in memory.all_facts(limit=40):
+        print(f"  - [{f['target']}] {f['key']} = {f['value'][:120]}")
+    memory.close()
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="argus", description="Argus pentest automation (Kali MVP)")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status")
+
+    p_ping = sub.add_parser("ping")
+    p_ping.add_argument("target")
+
+    p_nmap = sub.add_parser("nmap")
+    p_nmap.add_argument("target")
+
+    p_curl = sub.add_parser("curl")
+    p_curl.add_argument("url")
+
+    p_ffuf = sub.add_parser("ffuf")
+    p_ffuf.add_argument("url")
+    p_ffuf.add_argument("--wordlist", default="/usr/share/wordlists/dirb/common.txt")
+
+    p_sqlmap = sub.add_parser("sqlmap")
+    p_sqlmap.add_argument("url")
+    p_sqlmap.add_argument("--approve", action="store_true", help="Confirm approval for this run")
+
+    p_ss = sub.add_parser("screenshot")
+    p_ss.add_argument("--label", default="desktop")
+
+    p_browser = sub.add_parser("browser")
+    p_browser.add_argument("url")
+    p_browser.add_argument("--label", default="")
+
+    p_ocr = sub.add_parser("ocr")
+    p_ocr.add_argument("image")
+
+    p_click = sub.add_parser("click")
+    p_click.add_argument("x", type=int)
+    p_click.add_argument("y", type=int)
+    p_click.add_argument("--approve", action="store_true", help="Confirm approval for this action")
+
+    p_type = sub.add_parser("type")
+    p_type.add_argument("text")
+    p_type.add_argument("--approve", action="store_true", help="Confirm approval for this action")
+
+    p_report = sub.add_parser("report")
+    p_report.add_argument("target", nargs="?", default="")
+
+    p_demo = sub.add_parser("demo")
+    p_demo.add_argument("target")
+
+    p_agent = sub.add_parser("agent", help="Autonomous planner/executor run against a target")
+    p_agent.add_argument("target")
+    p_agent.add_argument("--max-steps", type=int, default=60)
+    p_agent.add_argument("--yes", action="store_true", help="Auto-approve gated actions (authorized labs only)")
+    p_agent.add_argument("--llm-url", default=None, help="OpenAI-compatible base URL (e.g. http://localhost:11434/v1)")
+    p_agent.add_argument("--llm-model", default=None, help="Model name for the LLM brain")
+    p_agent.add_argument("--llm-key", default=None, help="API key for the LLM endpoint (optional)")
+    p_agent.add_argument("--nuclei", action="store_true", help="Also run Nuclei template scan (slower)")
+
+    sub.add_parser("memory", help="Show recent runs and facts")
+
+    args = parser.parse_args()
+
+    store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
+    gui = GuiAgent(store)
+
+    if args.cmd == "status":
+        cmd_status(store)
+        return 0
+
+    if args.cmd == "agent":
+        return cmd_agent(args.target, args.max_steps, args.yes, args.llm_url, args.llm_model, args.llm_key, args.nuclei)
+
+    if args.cmd == "memory":
+        return cmd_memory()
+
+    approved = getattr(args, "approve", False)
+
+    if args.cmd == "ping":
+        brain = Brain(store, approved=False)
+        res = brain.ping(args.target)
+        print_result(res)
+        store.add_finding(f"Ping {args.target}", res.summary)
+        return 0 if res.status == "success" else 1
+
+    if args.cmd == "nmap":
+        brain = Brain(store, approved=False)
+        res = brain.nmap(args.target)
+        print_result(res)
+        store.add_finding(f"Nmap {args.target}", res.summary)
+        return 0 if res.status == "success" else 1
+
+    if args.cmd == "curl":
+        brain = Brain(store, approved=False)
+        res = brain.curl_url(args.url)
+        print_result(res)
+        return 0 if res.status == "success" else 1
+
+    if args.cmd == "ffuf":
+        brain = Brain(store, approved=False)
+        res = brain.ffuf(args.url, args.wordlist)
+        print_result(res)
+        return 0 if res.status == "success" else 1
+
+    if args.cmd == "sqlmap":
+        if not approved:
+            approved = confirm_approval("sqlmap", args.url)
+        brain = Brain(store, approved=approved)
+        res = brain.sqlmap(args.url)
+        print_result(res)
+        if res.status == "needs_approval":
+            return 2
+        store.add_finding(f"SQLMap {args.url}", res.summary)
+        return 0 if res.status == "success" else 1
+
+    if args.cmd == "screenshot":
+        res = gui.screenshot(args.label)
+        print_result(res)
+        return 0 if res.status == "success" else 1
+
+    if args.cmd == "browser":
+        res = gui.browser_screenshot(args.url, args.label or None)
+        print_result(res)
+        return 0 if res.status == "success" else 1
+
+    if args.cmd == "ocr":
+        res = gui.ocr(args.image)
+        print_result(res)
+        return 0 if res.status == "success" else 1
+
+    if args.cmd == "click":
+        ok = approved or confirm_approval("click", f"({args.x}, {args.y})")
+        res = gui.click(args.x, args.y, approved=ok)
+        print_result(res)
+        if res.status == "needs_approval":
+            return 2
+        return 0 if res.status == "success" else 1
+
+    if args.cmd == "type":
+        ok = approved or confirm_approval("type", "focused window")
+        res = gui.type_text(args.text, approved=ok)
+        print_result(res)
+        if res.status == "needs_approval":
+            return 2
+        return 0 if res.status == "success" else 1
+
+    if args.cmd == "report":
+        from skills.report_skill import run as run_report
+
+        print(run_report(args.target)["summary"])
+        return 0
+
+    if args.cmd == "demo":
+        brain = Brain(store, approved=False)
+        print("[*] Demo: ping + nmap + screenshot")
+        r1 = brain.ping(args.target)
+        print_result(r1)
+        r2 = brain.nmap(args.target)
+        print_result(r2)
+        r3 = gui.screenshot("demo")
+        print_result(r3)
+        store.add_finding("Demo run", f"Target: {args.target}\nPing: {r1.status}\nNmap: {r2.status}\nScreenshot: {r3.status}")
+        print(f"[*] Findings saved to: {store.findings_path}")
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
