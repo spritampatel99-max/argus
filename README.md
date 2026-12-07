@@ -1,61 +1,98 @@
-# Pentest Argus (Kali)
+# Argus 3.0 - AI Pentest Agent (Security Update)
 
-Argus is an autonomous pentest agent scaffold:
-- **Planner/Executor** (`argus/planner.py`) - skills propose one action at a time, results are observed and recorded, failures are recovered from. Every step is tracked in a **Task Tree** (`argus/tasktree.py`) and candidates pass a **Validator** (`argus/validator.py`) with proof levels L0-L4 and a 7-question triage gate before they can be reported.
-- **Tool registry** (`argus/registry.py`) - every capability is dispatched through one table that enforces scope and approval centrally.
-- **Brain** (`argus/brain.py`) - allow-listed CLI runner (`ping`, `nmap`, `curl`, `ffuf`, `sqlmap`).
-- **Browser hands** (`argus/browser.py`) - Selenium/Chromium with an automatic HTTP fallback; navigate, read, click, type, screenshot, cookies.
-- **HTTP hands** (`argus/http_client.py`) - cookie-preserving requests session used by web skills.
-- **GUI agent** (`argus/gui_agent.py`) - desktop screenshots, OCR, approval-gated click/type.
-- **Memory** (`argus/memory.py`) - SQLite facts, run history, and validated solves (`save_solve` / `solve_search`).
-- **Validator** (`argus/validator.py`) - proof levels L0-L4, 7-question triage gate, CVSS v3.1 scoring and SARIF export.
-- **Recovery engine** (`argus/recovery.py`) - self-healing: diagnoses a failed step (missing tool, timeout, refused connection, denied access...), retries with an alternative tool or installs the missing one, and stores the lesson in memory so later runs reuse it (`python3 main.py lessons`).
-- **OAST** (`argus/oast.py`) - out-of-band callback listener that proves blind SSRF/XXE/RCE.
-- **LLM brain** (`argus/llm.py` + `argus/skills/advisor.py`) - optional reasoning layer over any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM, Groq, OpenRouter...). The advisor can only pick read-only tools; approvals stay with the registry. Without an endpoint the agent runs on its deterministic skills.
-- **Safety gate** (`argus/safety.py`) - scope enforcement (private/lab ranges or `scope.json`) and approval for destructive actions.
-- **Evidence store** (`argus/evidence.py`) - logs, screenshots, task/result JSON, `findings.md`.
-- **Skills** (`argus/skills/`) - `recon`, `web_detect`, `dir_enum`, `dvwa_exploit`, `sqli_probe`, plus report generation. Roadmap in `SKILLS_RESEARCH.md`.
+Argus is a **pentesting toolkit for AI agents**. It gives an AI assistant real
+hands for security testing: running tools, sending web requests, driving a
+browser, taking screenshots, and keeping notes and evidence in one place.
 
-## Quick start
+> Only use Argus on systems you own or have written permission to test.
+
+---
+
+## First: you need a CLI AI agent
+
+Argus is the *toolkit*, not the *brain*. To get the full autonomous
+experience it must be connected to a **CLI AI agent** - for example
+[OpenCode](https://opencode.ai), Claude Code, Codex CLI or any similar
+terminal-based agent.
+
+Think of it like this:
+
+| Part | Role |
+|---|---|
+| **CLI AI agent** | The brain: it reads the situation, decides what to do next |
+| **Argus** | The hands: it runs the tools and records what happened |
+
+The agent reads this project (its README and code), then runs Argus commands
+and tools for you. You talk to the agent in plain English:
+
+> "Scan 10.0.0.5, find the web app, and check it for common vulnerabilities."
+
+The agent plans the work, calls Argus, reads the results, and keeps going.
+
+### How to connect them
+
+1. Install a CLI AI agent, e.g. OpenCode (`opencode` in a terminal).
+2. Open this project folder in that agent.
+3. Ask it to use Argus (the README and code are its instructions).
+
+That's the integration: the agent + this project in the same folder.
+If you only want to run single commands, you can also use Argus' CLI directly
+(see below) without an AI agent.
+
+---
+
+## Quick start (beginner friendly)
+
 ```bash
-cd /home/kali/Desktop/opencode/pentest-argus
+# 1. Go to the project
+cd argus
+
+# 2. Check what tools are available
 python3 main.py status
-python3 main.py agent <LAB-IP> --yes --max-steps 40   # autonomous run
-python3 main.py memory                               # past runs + facts
 
-# With an LLM brain (any OpenAI-compatible endpoint):
-python3 main.py agent <LAB-IP> --yes \
-  --llm-url http://localhost:11434/v1 --llm-model qwen2.5:14b
-# or export ARGUS_LLM_BASE_URL / ARGUS_LLM_MODEL / ARGUS_LLM_API_KEY
+# 3. Run a full automated test against a lab machine
+python3 main.py agent 10.0.0.5 --yes
 ```
 
-Classic single actions still work:
+`--yes` means "I confirm this is my own authorized lab".
+
+Other useful commands:
+
 ```bash
-python3 main.py ping 127.0.0.1
-python3 main.py nmap 127.0.0.1
-python3 main.py screenshot --label test
-python3 main.py demo 127.0.0.1
+python3 main.py hud       # a small always-on-top control panel
+python3 main.py memory    # what Argus learned before
+python3 main.py lessons   # fixes it learned from past failures
 ```
 
-## How a run works
-1. `recon` nmaps the target and records open ports.
-2. `web_detect` fingerprints the web app.
-3. `dir_enum` fuzzes for hidden paths.
-4. `surface` maps links/forms into an endpoint + parameter inventory.
-5. App-specific skills (e.g. `dvwa_exploit`, `sqli_probe`) log in, exploit, and extract flags.
-6. Per-class probes (`xss_probe`, `lfi_probe`, `idor_probe`, `ssrf_probe` with OAST callbacks, optional `nuclei`) test the discovered parameters and feed the validator.
-7. If an LLM endpoint is configured, `llm_advisor` reasons over the facts and picks further read-only actions.
-8. A Markdown report and a SARIF file are written to `evidence/` and flags go to `evidence/findings.md`.
+---
 
-### Local LLM brain with Ollama
-```bash
-ollama serve &                 # OpenAI-compatible API on :11434
-ollama pull qwen2.5:7b
-python3 main.py agent <LAB-IP> --yes \
-  --llm-url http://localhost:11434/v1 --llm-model qwen2.5:7b
-```
+## What Argus can do
 
-## Safety
-- Targets must be private/lab addresses or listed in `scope.json` (copy `scope.example.json`).
-- Destructive actions (sqlmap, hydra, form posts, clicks...) require `--yes` or interactive approval.
-- Use only on authorized targets.
+- **Recon** - port scans, web fingerprinting, directory discovery
+- **Web attacks** - SQL injection, XSS, LFI, IDOR, SSRF, file upload, auth/JWT probes
+- **DVWA labs** - logs in, sets security low, extracts flags
+- **SSH boxes** - privilege-escalation enumeration (sudo, SUID, cron, writable files...)
+- **Active Directory** - SMB/LDAP enumeration, Kerberoasting help
+- **GUI control** - opens apps, types, clicks and screenshots on your desktop
+- **Self-healing** - when a step fails it tries another tool, installs what's missing, and remembers the fix
+- **Reports** - a Markdown report + SARIF file for every run
+
+---
+
+## Safety (built in)
+
+- **Scope guard**: only private/lab addresses, or targets you explicitly list in
+  `scope.json`, can be touched.
+- **Approval guard**: risky actions (sqlmap, hydra, form posts, clicks, typing,
+  uploading, installing) need your approval or `--yes`.
+- **No secrets in the repo**: API keys stay in environment variables.
+
+See [SECURITY.md](SECURITY.md) for the full security notes.
+
+---
+
+## Want the technical details?
+
+- [SKILLS_RESEARCH.md](SKILLS_RESEARCH.md) - the skills and agent designs Argus is built from
+- [STATUS.md](STATUS.md) - what is implemented and tested
+- `argus/` - the source code (start with `planner.py` and `skills/`)
