@@ -6,3 +6,4 @@ evidence/
 scope.json
 *.log
 .DS_Store
+session_archive/

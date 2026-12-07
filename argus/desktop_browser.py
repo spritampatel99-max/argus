@@ -61,19 +61,35 @@ class DesktopBrowser:
         return None
 
     def _find_window(self) -> Optional[str]:
-        for args in (["--onlyvisible", "--class", "chromium"], ["--onlyvisible", "--name", "Chromium"], ["--onlyvisible", "--class", "Chromium"]):
+        if self._window_id:
+            return self._window_id
+        return self._newest_chromium_window()
+
+    @staticmethod
+    def _chromium_ids() -> set:
+        ids: set = set()
+        for args in (["--onlyvisible", "--class", "chromium"], ["--onlyvisible", "--name", "Chromium"]):
             proc = subprocess.run(["xdotool", "search"] + args, capture_output=True, text=True, timeout=10)
-            ids = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-            if ids:
-                return ids[-1]
-        return None
+            ids |= {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+        return ids
+
+    def _newest_chromium_window(self) -> Optional[str]:
+        ids = self._chromium_ids()
+        return sorted(ids)[-1] if ids else None
 
     def _activate(self) -> bool:
         self._window_id = self._find_window()
         if not self._window_id:
             return False
-        subprocess.run(["xdotool", "windowactivate", "--sync", self._window_id], capture_output=True, timeout=10)
-        return True
+        for _ in range(5):
+            subprocess.run(["xdotool", "windowactivate", "--sync", self._window_id], capture_output=True, timeout=10)
+            subprocess.run(["xdotool", "windowraise", self._window_id], capture_output=True, timeout=10)
+            subprocess.run(["xdotool", "windowfocus", self._window_id], capture_output=True, timeout=10)
+            time.sleep(0.3)
+            focus = subprocess.run(["xdotool", "getwindowfocus"], capture_output=True, text=True, timeout=5).stdout.strip()
+            if focus == self._window_id:
+                return True
+        return False
 
     # ----------------------------------------------------------------- actions
     def open(self, url: str = "about:blank") -> Result:
@@ -82,18 +98,23 @@ class DesktopBrowser:
         if not binary:
             return self._finish(Result(task_id=task.task_id, status="failed", summary="No chromium binary found."))
         self.profile_dir.mkdir(parents=True, exist_ok=True)
+        before = self._chromium_ids()
         self._proc = subprocess.Popen(
             [binary, "--no-sandbox", "--disable-gpu", f"--user-data-dir={self.profile_dir}", url],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        for _ in range(30):
+        # Only ever drive the window this process just created.
+        for _ in range(40):
             time.sleep(0.5)
-            if self._activate():
+            new_ids = self._chromium_ids() - before
+            if new_ids:
+                self._window_id = sorted(new_ids)[-1]
+                subprocess.run(["xdotool", "windowactivate", "--sync", self._window_id], capture_output=True, timeout=10)
                 return self._finish(
                     Result(task_id=task.task_id, status="success", summary=f"Chromium window open ({url}), window id {self._window_id}.")
                 )
-        return self._finish(Result(task_id=task.task_id, status="failed", summary="Chromium did not open a window."))
+        return self._finish(Result(task_id=task.task_id, status="failed", summary="Chromium did not open a new window."))
 
     def type_text(self, text: str, approved: bool = False) -> Result:
         task = self._task("desktop_type", "browser", {"chars": len(text)})
@@ -124,6 +145,8 @@ class DesktopBrowser:
         blocked = self._guard(task, approved)
         if blocked:
             return blocked
+        if not self._activate():
+            return self._finish(Result(task_id=task.task_id, status="failed", summary="Could not focus the Argus browser window; refusing to click."))
         proc = subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], capture_output=True, text=True, timeout=15)
         if proc.returncode == 0:
             return self._finish(Result(task_id=task.task_id, status="success", summary=f"Clicked ({x},{y})."))
@@ -145,6 +168,68 @@ class DesktopBrowser:
             return self._finish(Result(task_id=task.task_id, status="failed", summary="No browser window."))
         proc = subprocess.run(["xdotool", "getwindowname", self._window_id or ""], capture_output=True, text=True, timeout=10)
         return self._finish(Result(task_id=task.task_id, status="success", summary=f"Window title: {proc.stdout.strip()}", data={"title": proc.stdout.strip()}))
+
+    # ------------------------------------------------- full-device control
+    APP_COMMANDS = {
+        "chromium": ["chromium"],
+        "browser": ["chromium"],
+        "burpsuite": ["java", "-jar", str(Path.home() / "Burpsuite-Professional-Updated" / "burpsuite_pro_v2025.8.1.jar")],
+        "wireshark": ["wireshark"],
+        "zenmap": ["zenmap"],
+        "terminal": ["qterminal"],
+        "files": ["thunar"],
+        "flameshot": ["flameshot"],
+    }
+
+    def open_app(self, app: str, approved: bool = False) -> Result:
+        task = self._task("desktop_open_app", app, {"app": app})
+        blocked = self._guard(task, approved)
+        if blocked:
+            return blocked
+        cmd = self.APP_COMMANDS.get(app.lower())
+        if not cmd:
+            return self._finish(Result(task_id=task.task_id, status="failed", summary=f"Unknown app: {app}. Known: {sorted(self.APP_COMMANDS)}"))
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return self._finish(
+                Result(task_id=task.task_id, status="success", summary=f"Launched {app} (pid {proc.pid}).", data={"pid": proc.pid})
+            )
+        except Exception as e:
+            return self._finish(Result(task_id=task.task_id, status="failed", summary=f"Launch failed: {e}"))
+
+    def flameshot(self, label: str = "flameshot") -> Result:
+        task = self._task("desktop_flameshot", label)
+        out = self.store.screenshot_path(safe_slug(label))
+        if not shutil.which("flameshot"):
+            return self._finish(Result(task_id=task.task_id, status="failed", summary="flameshot not installed."))
+        try:
+            proc = subprocess.run(["flameshot", "full", "--path", str(out)], capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            return self._finish(
+                Result(task_id=task.task_id, status="failed", summary="Flameshot timed out (needs a tray/session; use 'import' screenshots instead).")
+            )
+        if out.exists():
+            return self._finish(Result(task_id=task.task_id, status="success", summary=f"Flameshot capture: {out}", evidence_files=[str(out)]))
+        return self._finish(Result(task_id=task.task_id, status="failed", summary=f"Flameshot failed: {proc.stderr.strip()}"))
+
+    def list_windows(self) -> Result:
+        task = self._task("desktop_list_windows", "desktop")
+        proc = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", ""], capture_output=True, text=True, timeout=10)
+        windows = []
+        for wid in [w for w in proc.stdout.splitlines() if w.strip()]:
+            name = subprocess.run(["xdotool", "getwindowname", wid], capture_output=True, text=True, timeout=5).stdout.strip()
+            if name:
+                windows.append({"id": wid, "title": name})
+        return self._finish(Result(task_id=task.task_id, status="success", summary=f"{len(windows)} windows: " + ", ".join(w["title"][:40] for w in windows[:8]), data={"windows": windows}))
+
+    def focus_window(self, name: str) -> Result:
+        task = self._task("desktop_focus_window", name)
+        proc = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", name], capture_output=True, text=True, timeout=10)
+        ids = [i for i in proc.stdout.splitlines() if i.strip()]
+        if not ids:
+            return self._finish(Result(task_id=task.task_id, status="failed", summary=f"No window matching {name!r}."))
+        subprocess.run(["xdotool", "windowactivate", "--sync", ids[-1]], capture_output=True, timeout=10)
+        return self._finish(Result(task_id=task.task_id, status="success", summary=f"Focused window {ids[-1]} ({name})."))
 
     def close(self) -> None:
         if self._proc is not None:

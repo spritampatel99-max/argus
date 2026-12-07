@@ -190,6 +190,16 @@ def build_registry(store: EvidenceStore, approved: bool):
     reg("desktop_click", "gui", "Click at desktop coordinates (approval).", lambda target, params: desktop.click(params["x"], params["y"], approved=approved))
     reg("desktop_screenshot", "gui", "Screenshot the desktop.", lambda target, params: desktop.screenshot(params.get("label", "gui")), needs_target=False)
     reg("desktop_window_title", "gui", "Read the browser window title.", lambda target, params: desktop.window_title(), needs_target=False)
+    reg(
+        "desktop_open_app",
+        "gui",
+        "Launch a desktop app: chromium, burpsuite, wireshark, zenmap, terminal, files, flameshot (approval).",
+        lambda target, params: desktop.open_app(params["app"], approved=approved),
+        needs_target=False,
+    )
+    reg("desktop_flameshot", "gui", "Capture the screen with Flameshot.", lambda target, params: desktop.flameshot(params.get("label", "flameshot")), needs_target=False)
+    reg("desktop_list_windows", "gui", "List visible desktop windows.", lambda target, params: desktop.list_windows(), needs_target=False)
+    reg("desktop_focus_window", "gui", "Focus a window by title.", lambda target, params: desktop.focus_window(params["name"]), needs_target=False)
     return registry, browser, desktop
 
 

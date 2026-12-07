@@ -32,6 +32,7 @@ DESTRUCTIVE_ACTIONS = {
     "desktop_type",
     "desktop_key",
     "desktop_click",
+    "desktop_open_app",
     "desktop_click",
     "desktop_type",
 }
