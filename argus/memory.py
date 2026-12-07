@@ -51,6 +51,17 @@ class Memory:
                 created_at TEXT
             )"""
         )
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS lessons (
+                signature TEXT PRIMARY KEY,
+                tool TEXT,
+                reason TEXT,
+                remedy TEXT,
+                attempts INTEGER DEFAULT 0,
+                successes INTEGER DEFAULT 0,
+                updated_at TEXT
+            )"""
+        )
         self._conn.commit()
 
     # ------------------------------------------------------------------ facts
@@ -135,3 +146,29 @@ class Memory:
 
     def close(self) -> None:
         self._conn.close()
+
+    # ---------------------------------------------------------------- lessons
+    def record_lesson(self, signature: str, tool: str, reason: str, remedy: str, success: bool) -> None:
+        row = self._conn.execute("SELECT attempts, successes FROM lessons WHERE signature=?", (signature,)).fetchone()
+        attempts, successes = (row[0] + 1, row[1] + (1 if success else 0)) if row else (1, 1 if success else 0)
+        self._conn.execute(
+            "INSERT OR REPLACE INTO lessons (signature, tool, reason, remedy, attempts, successes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (signature, tool, reason, remedy, attempts, successes, datetime.utcnow().isoformat() + "Z"),
+        )
+        self._conn.commit()
+
+    def find_lesson(self, signature: str) -> Optional[Dict[str, Any]]:
+        row = self._conn.execute(
+            "SELECT signature, tool, reason, remedy, attempts, successes FROM lessons WHERE signature=?", (signature,)
+        ).fetchone()
+        if not row:
+            return None
+        keys = ["signature", "tool", "reason", "remedy", "attempts", "successes"]
+        return dict(zip(keys, row))
+
+    def lessons(self, limit: int = 50) -> List[Dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT signature, tool, reason, remedy, attempts, successes FROM lessons ORDER BY updated_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        keys = ["signature", "tool", "reason", "remedy", "attempts", "successes"]
+        return [dict(zip(keys, r)) for r in rows]

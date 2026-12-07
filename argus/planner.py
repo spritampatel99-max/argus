@@ -39,6 +39,7 @@ class Context:
     facts: Dict[str, Any] = field(default_factory=dict)
     history: List[Result] = field(default_factory=list)
     skill_steps: Dict[str, int] = field(default_factory=dict)
+    recoveries: List[Dict[str, Any]] = field(default_factory=list)
     task_tree: TaskTree = field(default_factory=TaskTree)
     validator: Validator = field(default_factory=Validator)
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
@@ -68,11 +69,12 @@ class Skill:
 
 
 class Planner:
-    def __init__(self, ctx: Context, skills: List[Skill], max_steps: int = 50, on_step=None):
+    def __init__(self, ctx: Context, skills: List[Skill], max_steps: int = 50, on_step=None, recovery=None):
         self.ctx = ctx
         self.skills = skills
         self.max_steps = max_steps
         self.on_step = on_step
+        self.recovery = recovery
 
     def _step(self, skill: Skill, proposal: Dict[str, Any]) -> Result:
         ctx = self.ctx
@@ -87,6 +89,34 @@ class Planner:
             target=proposal.get("target", ctx.target),
             params=proposal.get("params", {}),
         )
+
+        # Self-healing: diagnose the failure, apply a remedy, retry once.
+        if result.status not in ("success", "needs_approval") and self.recovery is not None:
+            diag = self.recovery.diagnose(proposal, result)
+            if diag is not None:
+                retry: Optional[Result] = None
+                if diag.install_package and ctx.approved and "install_tool" in ctx.registry.names():
+                    install = ctx.registry.dispatch("install_tool", target=ctx.target, params={"package": diag.install_package})
+                    ctx.history.append(install)
+                    if install.status == "success":
+                        retry = ctx.registry.dispatch(proposal["tool"], target=proposal.get("target", ctx.target), params=proposal.get("params", {}))
+                elif diag.retry_proposal:
+                    retry = ctx.registry.dispatch(
+                        diag.retry_proposal["tool"],
+                        target=diag.retry_proposal.get("target", ctx.target),
+                        params=diag.retry_proposal.get("params", {}),
+                    )
+                if retry is not None:
+                    self.recovery.learn(diag, retry.status == "success")
+                    ctx.recoveries.append(
+                        {"tool": proposal["tool"], "reason": diag.reason, "remedy": diag.remedy, "retry_status": retry.status}
+                    )
+                    ctx.task_tree.set_status(node_id, "solved" if retry.status == "success" else "blocked", f"recovered via {diag.remedy}")
+                    result = retry
+                else:
+                    self.recovery.learn(diag, False)
+                    ctx.task_tree.set_status(node_id, "blocked", f"{diag.reason}: {diag.remedy}")
+
         ctx.history.append(result)
         if result.status == "success":
             ctx.task_tree.set_status(node_id, "solved")

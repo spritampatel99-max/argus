@@ -9,6 +9,7 @@ Argus is an autonomous pentest agent scaffold:
 - **GUI agent** (`argus/gui_agent.py`) - desktop screenshots, OCR, approval-gated click/type.
 - **Memory** (`argus/memory.py`) - SQLite facts, run history, and validated solves (`save_solve` / `solve_search`).
 - **Validator** (`argus/validator.py`) - proof levels L0-L4, 7-question triage gate, CVSS v3.1 scoring and SARIF export.
+- **Recovery engine** (`argus/recovery.py`) - self-healing: diagnoses a failed step (missing tool, timeout, refused connection, denied access...), retries with an alternative tool or installs the missing one, and stores the lesson in memory so later runs reuse it (`python3 main.py lessons`).
 - **OAST** (`argus/oast.py`) - out-of-band callback listener that proves blind SSRF/XXE/RCE.
 - **LLM brain** (`argus/llm.py` + `argus/skills/advisor.py`) - optional reasoning layer over any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM, Groq, OpenRouter...). The advisor can only pick read-only tools; approvals stay with the registry. Without an endpoint the agent runs on its deterministic skills.
 - **Safety gate** (`argus/safety.py`) - scope enforcement (private/lab ranges or `scope.json`) and approval for destructive actions.

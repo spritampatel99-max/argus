@@ -45,8 +45,18 @@ class SshSession:
         return result
 
     def _base_cmd(self) -> Optional[List[str]]:
-        ssh = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-               "-o", f"ConnectTimeout=10", "-p", str(self.port)]
+        ssh = [
+            "ssh",
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "ConnectTimeout=10",
+            # Legacy lab VMs (old THM/HTB boxes) only offer ssh-rsa/ssh-dss.
+            "-o", "HostKeyAlgorithms=+ssh-rsa",
+            "-o", "PubkeyAcceptedKeyTypes=+ssh-rsa",
+            "-o", "KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1",
+            "-o", "MACs=+hmac-sha1",
+            "-p", str(self.port),
+        ]
         if self.keyfile:
             ssh += ["-i", self.keyfile]
         if self.password:

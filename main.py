@@ -18,6 +18,8 @@ from argus.http_client import HttpSession
 from argus.llm import LLMClient
 from argus.memory import Memory
 from argus.planner import Context, Planner
+from argus.protocol import Result
+from argus.recovery import RecoveryEngine
 from argus.registry import Tool, ToolRegistry
 from argus.ssh_client import SshSession
 from argus.safety import requires_approval as _requires_approval
@@ -202,6 +204,26 @@ def build_registry(store: EvidenceStore, approved: bool):
     reg("desktop_flameshot", "gui", "Capture the screen with Flameshot.", lambda target, params: desktop.flameshot(params.get("label", "flameshot")), needs_target=False)
     reg("desktop_list_windows", "gui", "List visible desktop windows.", lambda target, params: desktop.list_windows(), needs_target=False)
     reg("desktop_focus_window", "gui", "Focus a window by title.", lambda target, params: desktop.focus_window(params["name"]), needs_target=False)
+
+    # Self-upgrade: install a missing tool (approved runs only)
+    def install_tool(target, params):
+        import re as _re
+        import subprocess as _sp
+
+        pkg = params.get("package", "")
+        if not _re.fullmatch(r"[a-z0-9][a-z0-9+.-]{1,40}", pkg):
+            return Result(task_id="", status="failed", summary=f"refusing package name: {pkg}")
+        proc = _sp.run(["sudo", "apt-get", "install", "-y", pkg], capture_output=True, text=True, timeout=300)
+        log = store.save_log(f"install_{pkg}", (proc.stdout or "") + (proc.stderr or ""))
+        return Result(
+            task_id="",
+            status="success" if proc.returncode == 0 else "failed",
+            summary=f"apt install {pkg} exit={proc.returncode}",
+            data={"log_file": str(log)},
+            evidence_files=[str(log)],
+        )
+
+    reg("install_tool", "cli", "Install a missing tool with apt (approval).", install_tool, needs_target=False)
     return registry, browser, desktop
 
 
@@ -254,7 +276,7 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
                 name="ssh_exec",
                 category="cli",
                 description="Run a command over SSH.",
-                handler=lambda t, p: ssh.exec(p["cmd"]),
+                handler=lambda target, params: ssh.exec(params["cmd"]),
             )
         )
         ctx.set_fact("ssh_target", f"{user}@{target}")
@@ -268,7 +290,7 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
     def on_step(skill, proposal, result):
         print(f"[{skill.name}] {proposal['tool']} -> [{result.status.upper()}] {result.summary[:160]}")
 
-    planner = Planner(ctx, skills, max_steps=max_steps, on_step=on_step)
+    planner = Planner(ctx, skills, max_steps=max_steps, on_step=on_step, recovery=RecoveryEngine(memory, registry.names()))
     outcome = planner.run()
     browser.close()
     desktop.close()
@@ -279,6 +301,10 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
     val = outcome.get("validation", {})
     if val.get("validated"):
         print(f"[*] Validated findings: {val['validated']}")
+    if ctx.recoveries:
+        print(f"[*] Self-healing: {len(ctx.recoveries)} recovery action(s)")
+        for rec in ctx.recoveries[:5]:
+            print(f"    - {rec['tool']}: {rec['reason']} -> {rec['remedy']} (retry {rec['retry_status']})")
     if ctx.fact("flag"):
         print(f"[*] FLAG: {ctx.fact('flag')}")
     elif ctx.fact("flags"):
@@ -364,6 +390,8 @@ def main():
 
     sub.add_parser("memory", help="Show recent runs and facts")
 
+    sub.add_parser("lessons", help="Show self-healing lessons learned from failures")
+
     sub.add_parser("hud", help="Launch the always-on-top desktop HUD (tkinter)")
 
     args = parser.parse_args()
@@ -380,6 +408,18 @@ def main():
 
     if args.cmd == "memory":
         return cmd_memory()
+
+    if args.cmd == "lessons":
+        store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
+        memory = Memory(store.base_dir / "memory.db")
+        rows = memory.lessons()
+        print("Self-healing lessons:")
+        if not rows:
+            print("  (none yet)")
+        for row in rows:
+            print(f"  - [{row['tool']}] {row['reason']}: {row['remedy']} (attempts={row['attempts']}, successes={row['successes']})")
+        memory.close()
+        return 0
 
     if args.cmd == "hud":
         from argus.hud import run_hud
