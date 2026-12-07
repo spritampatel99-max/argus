@@ -114,3 +114,9 @@ If you fork this project, keep it private while it contains engagement notes.
 - [SKILLS_RESEARCH.md](SKILLS_RESEARCH.md) - the skills and agent designs Argus is built from
 - [STATUS.md](STATUS.md) - what is implemented and tested
 - `argus/` - the source code (start with `planner.py` and `skills/`)
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
