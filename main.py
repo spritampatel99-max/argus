@@ -26,6 +26,8 @@ from argus.safety import requires_approval as _requires_approval
 from argus.skills.advisor import LLMAdvisorSkill
 from argus.skills.ad import AdEnumSkill
 from argus.skills.auth import AuthProbeSkill, JwtSkill
+from argus.skills.blue import BlueTeamSkill
+from argus.skills.cloud import CloudEnumSkill
 from argus.skills.dvwa import DvwaSkill
 from argus.skills.privesc import PrivescSkill
 from argus.skills.recon import ReconSkill, WebDetectSkill
@@ -33,6 +35,7 @@ from argus.skills.report import build_report
 from argus.skills.ssh_privesc import PrivescProofSkill, SshPrivescSkill
 from argus.skills.upload import UploadRceSkill
 from argus.skills.web_enum import DirEnumSkill, SqliSkill
+from argus.skills.windows import WindowsPrivescSkill
 from argus.skills.web_probes import (
     IdorSkill,
     LfiSkill,
@@ -230,7 +233,8 @@ def build_registry(store: EvidenceStore, approved: bool):
 
 def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
               llm_url: str | None = None, llm_model: str | None = None, llm_key: str | None = None,
-              nuclei: bool = False, ssh_creds: str | None = None) -> int:
+              nuclei: bool = False, ssh_creds: str | None = None,
+              win_creds: str | None = None, win_domain: str | None = None) -> int:
     store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
     memory = Memory(store.base_dir / "memory.db")
     registry, browser, desktop = build_registry(store, approved=yes)
@@ -284,7 +288,26 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
         ctx.set_fact("ssh_target", f"{user}@{target}")
         skills.append(SshPrivescSkill())
         skills.append(PrivescProofSkill())
+        skills.append(BlueTeamSkill())
+        skills.append(CloudEnumSkill())
         print(f"[*] SSH enumeration enabled for {user}@{target}")
+    if win_creds and ":" in win_creds:
+        wuser, wpass = win_creds.split(":", 1)
+        wdomain = win_domain or ""
+
+        def win_exec(target, params):
+            cmd = ["nxc", "winrm", target, "-u", wuser, "-p", wpass]
+            if wdomain:
+                cmd += ["-d", wdomain]
+            cmd += ["-x", params["cmd"]]
+            return brain.run_command(cmd, "win_exec", target, {"cmd": params["cmd"]})
+
+        registry.register(
+            Tool(name="win_exec", category="cli", description="Run a command over WinRM.", handler=win_exec)
+        )
+        ctx.set_fact("win_target", f"{wdomain + '/' if wdomain else ''}{wuser}@{target}")
+        skills.append(WindowsPrivescSkill())
+        print(f"[*] Windows enumeration enabled for {ctx.fact('win_target')}")
     llm = LLMClient(base_url=llm_url, model=llm_model, api_key=llm_key)
     if llm.available():
         print(f"[*] LLM brain enabled: {llm.model} @ {llm.base_url}")
@@ -390,6 +413,8 @@ def main():
     p_agent.add_argument("--llm-key", default=None, help="API key for the LLM endpoint (optional)")
     p_agent.add_argument("--nuclei", action="store_true", help="Also run Nuclei template scan (slower)")
     p_agent.add_argument("--ssh-creds", default=None, help="user:password for SSH enumeration (e.g. user:password)")
+    p_agent.add_argument("--win-creds", default=None, help="user:password for Windows/WinRM enumeration")
+    p_agent.add_argument("--win-domain", default=None, help="Windows domain for --win-creds")
 
     sub.add_parser("memory", help="Show recent runs and facts")
 
@@ -407,7 +432,7 @@ def main():
         return 0
 
     if args.cmd == "agent":
-        return cmd_agent(args.target, args.max_steps, args.yes, args.llm_url, args.llm_model, args.llm_key, args.nuclei, args.ssh_creds)
+        return cmd_agent(args.target, args.max_steps, args.yes, args.llm_url, args.llm_model, args.llm_key, args.nuclei, args.ssh_creds, args.win_creds, args.win_domain)
 
     if args.cmd == "memory":
         return cmd_memory()

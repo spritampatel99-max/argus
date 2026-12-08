@@ -78,6 +78,9 @@ python3 main.py lessons   # fixes it learned from past failures
 - **DVWA labs** - logs in, sets security low, extracts flags
 - **SSH boxes** - privilege-escalation enumeration (sudo, SUID, cron, writable files...)
 - **Active Directory** - SMB/LDAP enumeration, Kerberoasting help
+- **Windows privesc** - WinRM enumeration (`--win-creds`): token privileges, AlwaysInstallElevated, unquoted service paths, stored creds (red team)
+- **Blue team** - defensive audit over SSH: listening services, SSH hardening, firewall gaps, auth anomalies, world-writable files
+- **Cloud enumeration** - AWS/GCP/Azure env vars, CLI credential files, instance metadata (IMDS), Kubernetes service-account tokens
 - **GUI control** - opens apps, types, clicks and screenshots on your desktop
 - **Self-healing** - when a step fails it tries another tool, installs what's missing, and remembers the fix
 - **Reports** - a Markdown report + SARIF file for every run
