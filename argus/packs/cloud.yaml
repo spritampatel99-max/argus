@@ -1,0 +1,16 @@
+pack: cloud
+description: AWS/GCP/Azure/Kubernetes credential and metadata discovery.
+skills:
+  - {id: cloud-aws-identity, name: AWS caller identity, tool: cli, argv: [aws, sts, get-caller-identity], tags: [cloud, aws], parser: text, produces: aws_identity, timeout: 60}
+  - {id: cloud-aws-s3, name: AWS S3 buckets, tool: cli, argv: [aws, s3, ls], tags: [cloud, aws, storage], parser: lines, produces: aws_s3, timeout: 120}
+  - {id: cloud-aws-iam, name: AWS IAM users, tool: cli, argv: [aws, iam, list-users], tags: [cloud, aws, iam], parser: lines, produces: aws_iam, timeout: 120}
+  - {id: cloud-aws-ec2, name: AWS EC2 instances, tool: cli, argv: [aws, ec2, describe-instances], tags: [cloud, aws, compute], parser: lines, produces: aws_ec2, timeout: 120}
+  - {id: cloud-gcp-auth, name: GCP auth accounts, tool: cli, argv: [gcloud, auth, list], tags: [cloud, gcp], parser: lines, produces: gcp_auth, timeout: 60}
+  - {id: cloud-gcp-projects, name: GCP projects, tool: cli, argv: [gcloud, projects, list], tags: [cloud, gcp], parser: lines, produces: gcp_projects, timeout: 60}
+  - {id: cloud-azure-account, name: Azure account, tool: cli, argv: [az, account, show], tags: [cloud, azure], parser: text, produces: azure_account, timeout: 60}
+  - {id: cloud-azure-vms, name: Azure VMs, tool: cli, argv: [az, vm, list, -o, table], tags: [cloud, azure, compute], parser: lines, produces: azure_vms, timeout: 120}
+  - {id: cloud-k8s-info, name: Kubernetes cluster info, tool: cli, argv: [kubectl, cluster-info], tags: [cloud, k8s], parser: text, produces: k8s_info, timeout: 60}
+  - {id: cloud-k8s-secrets, name: Kubernetes secrets, tool: cli, argv: [kubectl, get, secrets, -A], tags: [cloud, k8s, secrets], parser: lines, produces: k8s_secrets, timeout: 120}
+  - {id: cloud-imds-aws, name: AWS instance metadata, tool: http, method: GET, url: "http://169.254.169.254/latest/meta-data/", tags: [cloud, aws, imds], parser: text, produces: imds_aws}
+  - {id: cloud-imds-gcp, name: GCP instance metadata, tool: cli, argv: [curl, -s, --max-time, "10", -H, "Metadata-Flavor: Google", "http://metadata.google.internal/computeMetadata/v1/"], tags: [cloud, gcp, imds], parser: text, produces: imds_gcp, timeout: 20}
+  - {id: cloud-env-creds, name: Cloud credential env vars, tool: cli, argv: [env], tags: [cloud, creds], parser: regex, pattern: "(AWS_[A-Z_]+|AZURE_[A-Z_]+|GOOGLE_[A-Z_]+|KUBE[A-Z_]*)=.*", produces: cloud_env, timeout: 10}

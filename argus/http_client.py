@@ -54,6 +54,7 @@ class HttpSession:
             "status_code": resp.status_code,
             "text": text[:8000],
             "text_file": str(log),
+            "headers": dict(resp.headers),
         }
         if extra:
             data.update(extra)
@@ -68,10 +69,10 @@ class HttpSession:
         )
 
     # ----------------------------------------------------------------- actions
-    def get(self, url: str) -> Result:
+    def get(self, url: str, headers: Optional[Dict[str, str]] = None, allow_redirects: bool = True) -> Result:
         task = self._task("http_get", url, {"url": url})
         try:
-            resp = self._session.get(url, timeout=self.timeout, allow_redirects=True)
+            resp = self._session.get(url, timeout=self.timeout, allow_redirects=allow_redirects, headers=headers or {})
             return self._record(task, resp)
         except Exception as e:
             return self._finish(Result(task_id=task.task_id, status="failed", summary=f"GET failed: {e}"))

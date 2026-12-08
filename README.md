@@ -1,4 +1,4 @@
-# Argus 3.0 - AI Pentest Agent (Security Update)
+# Argus 4.0 - AI Pentest Agent (Skill Packs)
 
 Argus is a **pentesting toolkit for AI agents**. It gives an AI assistant real
 hands for security testing: running tools, sending web requests, driving a
@@ -90,8 +90,49 @@ python3 main.py payload --platform windows --lhost <YOUR-IP> --lport 4444
 - **Reports** - a Markdown report + SARIF file for every run
 - **Payload builder** - Android APK, Windows EXE, Linux ELF and macOS payloads with msfvenom, plus the matching listener command; a payload library with multi-function PHP/JSP webshells and bash/python/php/powershell reverse shells
 - **Webshell console** - `python3 main.py webshell <url>` gives you an interactive command line on a compromised host over HTTP (works when the VPN blocks reverse shells)
+- **Skill packs** - 156 declarative skills across 11 packs (recon, web, creds, AD, privesc, cloud, wireless, blue, network, payload, shell)
+- **Agent profiles** - 14 ready-made agents (`recon`, `web`, `api`, `ad`, `creds`, `privesc`, `cloud`, `wireless`, `blue`, `network`, `payload`, `shell`, `owasp`, `full`)
+- **Flag hunter** - bounded, multi-vector flag search through a webshell or SSH foothold, with base64 peeling
+- **Container audit** - capability, mount, socket, device and namespace triage for containerized labs
 
 ---
+
+## Skill packs and agent profiles
+
+Argus core skills are Python state machines. The 4.0 catalog adds a
+declarative layer: YAML packs describe small skills (an allow-listed CLI tool,
+an HTTP probe, an SSH check) and agent profiles choose which packs a run loads.
+Everything still dispatches through the same scope guard and approval gate.
+
+```bash
+python3 main.py skills                      # whole catalog
+python3 main.py skills --pack web --limit 20
+python3 main.py skills --show web-lfi-passwd
+python3 main.py agents                      # agent profiles
+python3 main.py agent 10.0.0.5 --yes --agent web
+python3 main.py agent 10.0.0.5 --yes --packs ad,creds --skill-tags kerberos
+```
+
+| Pack | Skills | Focus |
+|---|---|---|
+| recon | 18 | host discovery, nmap, DNS, web fingerprinting |
+| web | 25 | OWASP probes, LFI, SQLi, XSS, upload, API |
+| creds | 14 | anonymous access, hydra, SSH/HTTP logins |
+| ad | 16 | SMB/LDAP/Kerberos, BloodHound, Kerberoast |
+| privesc | 17 | Linux privesc enumeration over SSH |
+| cloud | 13 | AWS/GCP/Azure/Kubernetes + IMDS |
+| wireless | 9 | Wi-Fi/Bluetooth reconnaissance |
+| blue | 11 | defensive audit and log triage |
+| network | 11 | services, SNMP, NFS, discovery, capture |
+| payload | 8 | msfvenom payload generation |
+| shell | 14 | approval-gated shell post-exploitation and local pipelines |
+
+Pack commands run from a fixed binary allow-list with argv arrays by default.
+Shell-powered skills are available too: they run through an approval-gated
+shell tool, substitute every placeholder with `shlex.quote`, and refuse
+catastrophic host-wide commands. Exploit-tagged skills require `--yes` or
+approval. Add your own pack by dropping a YAML file in `argus/packs/` and a
+profile in `argus/agents/agents.yaml`.
 
 ## Safety (built in)
 

@@ -1,0 +1,15 @@
+agents:
+  - {name: recon, description: "Host, port and web fingerprinting", packs: [recon], max_steps: 40, goal: "Map the target surface"}
+  - {name: web, description: "OWASP-style web application testing", packs: [web, recon], max_steps: 80, goal: "Map the web app and exercise OWASP Top 10 probes"}
+  - {name: api, description: "API, GraphQL and Swagger testing", packs: [web], tags: [api, graphql, swagger], max_steps: 40, goal: "Map and probe the API surface"}
+  - {name: ad, description: "Active Directory, SMB, LDAP and Kerberos", packs: [ad, creds, network], max_steps: 90, goal: "Enumerate and attack the AD environment"}
+  - {name: creds, description: "Anonymous access and password attacks", packs: [creds], max_steps: 60, goal: "Discover valid credentials"}
+  - {name: privesc, description: "Linux privilege escalation over SSH", packs: [privesc], max_steps: 60, goal: "Enumerate privilege-escalation vectors"}
+  - {name: cloud, description: "AWS/GCP/Azure/Kubernetes discovery", packs: [cloud], max_steps: 50, goal: "Enumerate cloud credentials and metadata"}
+  - {name: wireless, description: "Wi-Fi and Bluetooth reconnaissance", packs: [wireless], max_steps: 40, goal: "Discover wireless attack surface"}
+  - {name: blue, description: "Defensive audit and triage", packs: [blue], max_steps: 60, goal: "Audit the host defensively"}
+  - {name: network, description: "Service discovery and packet checks", packs: [network], max_steps: 50, goal: "Enumerate network services"}
+  - {name: payload, description: "Payload generation for authorized labs", packs: [payload], max_steps: 20, goal: "Build payloads"}
+  - {name: shell, description: "Shell-powered post-exploitation", packs: [shell], max_steps: 40, goal: "Use shell access to enumerate and modify the target"}
+  - {name: owasp, description: "Full OWASP web range workflow", packs: [recon, web, privesc, creds, shell], max_steps: 100, goal: "Exercise the OWASP range and capture flags"}
+  - {name: full, description: "Every pack, curated order", packs: [recon, web, creds, ad, privesc, cloud, wireless, blue, network, payload, shell], max_steps: 140, goal: "Full-spectrum authorized assessment"}

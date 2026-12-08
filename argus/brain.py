@@ -37,12 +37,13 @@ class Brain:
         action: str,
         target: str = "",
         params: Optional[Dict[str, Any]] = None,
+        timeout: int = 120,
     ) -> Result:
         task = Task.new(action=action, target=target, params=params or {})
         self.store.save_task(task)
 
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
             out = (proc.stdout or "") + (proc.stderr or "")
             log_path = self.store.save_log(self._log_name(action, target), out)
             status = "success" if proc.returncode == 0 else "failed"

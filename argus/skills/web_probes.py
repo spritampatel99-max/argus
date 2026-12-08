@@ -107,12 +107,17 @@ class SurfaceSkill(Skill):
 class _QueueProbe(Skill):
     """Shared driver: walks (endpoint, param) pairs one request at a time."""
 
+    tool_name = "http_get"
+
     def __init__(self, max_pairs: int = 8):
         self.max_pairs = max_pairs
         self._queue: List[Tuple[str, str]] = []
         self._built = False
         self._sent = 0
         self._pending: Optional[Tuple[str, str, str]] = None
+
+    def extra_params(self, ctx: Context) -> Dict[str, Any]:
+        return {}
 
     def _build_queue(self, ctx: Context) -> List[Tuple[str, str]]:
         pairs: List[Tuple[str, str]] = []
@@ -137,7 +142,9 @@ class _QueueProbe(Skill):
             return None
         injected = _with_param(url, param, payload)
         self._pending = (url, param, payload)
-        return {"tool": "http_get", "target": injected, "params": {"url": injected}}
+        params: Dict[str, Any] = {"url": injected}
+        params.update(self.extra_params(ctx))
+        return {"tool": self.tool_name, "target": injected, "params": params}
 
     def payload(self, ctx: Context) -> Optional[str]:
         raise NotImplementedError
@@ -282,6 +289,60 @@ class SsrfSkill(_QueueProbe):
         if finished and self._started:
             self.oast.stop()
         return finished
+
+
+class CorsSkill(_QueueProbe):
+    name = "cors_probe"
+    description = "Check for permissive CORS with credential reflection."
+    max_steps = 6
+    tool_name = "http_get_ex"
+    CANARY = "http://argus-cors.example"
+
+    def payload(self, ctx: Context) -> Optional[str]:
+        return "argus"
+
+    def extra_params(self, ctx: Context) -> Dict[str, Any]:
+        return {"headers": {"Origin": self.CANARY}}
+
+    def handle(self, ctx: Context, result: Result) -> None:
+        hdrs = {k.lower(): v for k, v in (result.data.get("headers") or {}).items()}
+        acao = hdrs.get("access-control-allow-origin", "")
+        acac = hdrs.get("access-control-allow-credentials", "")
+        if acao and (self.CANARY in acao or acao == "*"):
+            url, param, _ = self._pending or ("", "", "")
+            ctx.validator.add(
+                title=f"cors: permissive origin on '{param}'",
+                evidence=f"GET {url}\nACAO={acao}\nACAC={acac}",
+                proof_level=2 if acac.lower() == "true" else 1,
+            )
+            ctx.set_fact(f"cors:{param}", {"acao": acao, "acac": acac}, source=self.name)
+
+
+class OpenRedirectSkill(_QueueProbe):
+    name = "open_redirect_probe"
+    description = "Inject an external URL into parameters and look for a redirect."
+    max_steps = 6
+    tool_name = "http_get_ex"
+    CANARY = "http://argus-canary.example"
+
+    def payload(self, ctx: Context) -> Optional[str]:
+        return self.CANARY
+
+    def extra_params(self, ctx: Context) -> Dict[str, Any]:
+        return {"no_redirect": True}
+
+    def handle(self, ctx: Context, result: Result) -> None:
+        hdrs = {k.lower(): v for k, v in (result.data.get("headers") or {}).items()}
+        loc = hdrs.get("location", "")
+        code = result.data.get("status_code", 0)
+        if 300 <= int(code or 0) < 400 and "argus-canary.example" in loc:
+            url, param, _ = self._pending or ("", "", "")
+            ctx.validator.add(
+                title=f"open_redirect: '{param}' redirects off-site",
+                evidence=f"GET {url}\nHTTP {code} Location: {loc}",
+                proof_level=3,
+            )
+            ctx.set_fact(f"open_redirect:{param}", {"location": loc}, source=self.name)
 
 
 class SstiSkill(_QueueProbe):

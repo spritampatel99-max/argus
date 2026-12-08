@@ -99,5 +99,27 @@ def requires_approval(action: str) -> bool:
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 
+_SHELL_BLOCKERS = [
+    (re.compile(r"\brm\s+(?:-\S+\s+)*/(?:\*|\s|$)"), "recursive delete of /"),
+    (re.compile(r"\bmkfs(?:\.\w+)?\s+.*?/dev/(?:sd|nvme|vd|hd|mmcblk)"), "formatting a block device"),
+    (re.compile(r"\bdd\b.*\bof=/dev/(?:sd|nvme|vd|hd|mmcblk)"), "raw write to a block device"),
+    (re.compile(r"\b(?:shutdown|reboot|halt|poweroff)\b"), "host shutdown"),
+    (re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"), "fork bomb"),
+    (re.compile(r"\bchmod\s+-R\s+0*00\s+/(?:\s|$)"), "removing permissions from /"),
+    (re.compile(r">\s*/dev/(?:sd|nvme|vd|hd|mmcblk)"), "raw write to a block device"),
+]
+
+
+def shell_refusal(command: str) -> Optional[str]:
+    """Block only catastrophic host-wide shell commands; labs stay powerful."""
+    text = (command or "").strip()
+    if not text:
+        return "empty command"
+    for pattern, reason in _SHELL_BLOCKERS:
+        if pattern.search(text):
+            return reason
+    return None
+
+
 def safe_slug(text: str, limit: int = 60) -> str:
     return _SAFE_NAME.sub("_", text)[:limit].strip("_") or "item"

@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 from argus import payloads as payload_lib
 from argus.brain import Brain
@@ -24,15 +25,28 @@ from argus.planner import Context, Planner
 from argus.protocol import Result
 from argus.recovery import RecoveryEngine
 from argus.registry import Tool, ToolRegistry
+from argus.skillpack import (
+    SpecSkill,
+    catalog_json,
+    catalog_stats,
+    load_agent,
+    load_agents,
+    load_packs,
+    load_skills,
+    validate_pack_argv,
+)
 from argus.ssh_client import SshSession
 from argus.safety import requires_approval as _requires_approval
+from argus.safety import shell_refusal
 from argus.skills.advisor import LLMAdvisorSkill
 from argus.skills.ad import AdEnumSkill
 from argus.skills.auth import AuthProbeSkill, JwtSkill
 from argus.skills.blue import BlueTeamSkill
 from argus.skills.cloud import CloudEnumSkill
+from argus.skills.container import ContainerEnumSkill
 from argus.skills.creds import CredsHarvestSkill, HashCrackSkill
 from argus.skills.dvwa import DvwaSkill
+from argus.skills.flags import FlagHunterSkill
 from argus.skills.privesc import PrivescSkill
 from argus.skills.recon import ReconSkill, WebDetectSkill
 from argus.skills.report import build_report
@@ -41,9 +55,11 @@ from argus.skills.upload import UploadRceSkill
 from argus.skills.web_enum import DirEnumSkill, SqliSkill
 from argus.skills.windows import WindowsPrivescSkill
 from argus.skills.web_probes import (
+    CorsSkill,
     IdorSkill,
     LfiSkill,
     NucleiSkill,
+    OpenRedirectSkill,
     SsrfSkill,
     SstiSkill,
     SurfaceSkill,
@@ -195,14 +211,14 @@ def build_registry(store: EvidenceStore, approved: bool):
     http = HttpSession(store, approved=approved)
     registry = ToolRegistry(approved=approved)
 
-    def reg(name, category, description, handler, needs_target=True):
+    def reg(name, category, description, handler, needs_target=True, approval=None):
         registry.register(
             Tool(
                 name=name,
                 category=category,
                 description=description,
                 handler=handler,
-                requires_approval=_requires_approval(name),
+                requires_approval=_requires_approval(name) if approval is None else approval,
                 needs_target=needs_target,
             )
         )
@@ -252,6 +268,16 @@ def build_registry(store: EvidenceStore, approved: bool):
 
     # HTTP hands (cookie-preserving requests session)
     reg("http_get", "browser", "HTTP GET with session cookies.", lambda target, params: http.get(params.get("url", target)))
+    reg(
+        "http_get_ex",
+        "browser",
+        "HTTP GET with custom headers / optional no-redirect.",
+        lambda target, params: http.get(
+            params.get("url", target),
+            headers=params.get("headers"),
+            allow_redirects=not params.get("no_redirect", False),
+        ),
+    )
     reg(
         "http_post",
         "browser",
@@ -323,6 +349,66 @@ def build_registry(store: EvidenceStore, approved: bool):
 
     reg("install_tool", "cli", "Install a missing tool with apt (approval).", install_tool, needs_target=False)
 
+    def pack_exec(target, params):
+        argv = params.get("argv") or []
+        error = validate_pack_argv(argv)
+        if error:
+            return Result(task_id="", status="failed", summary=f"pack_exec refused: {error}")
+        try:
+            timeout = max(5, min(int(params.get("timeout", 120) or 120), 900))
+        except (TypeError, ValueError):
+            timeout = 120
+        return brain.run_command(
+            argv,
+            params.get("label", "pack"),
+            target,
+            {"argv": argv},
+            timeout=timeout,
+        )
+
+    reg("pack_exec", "cli", "Run an allow-listed skill-pack command.", pack_exec)
+    reg(
+        "pack_exec_exploit",
+        "cli",
+        "Run an allow-listed exploit command (approval).",
+        pack_exec,
+        approval=True,
+    )
+
+    def local_shell(target, params):
+        command = str(params.get("command") or "")
+        refusal = shell_refusal(command)
+        if refusal:
+            return Result(task_id="", status="failed", summary=f"shell refused: {refusal}")
+        try:
+            timeout = max(5, min(int(params.get("timeout", 120) or 120), 900))
+        except (TypeError, ValueError):
+            timeout = 120
+        return brain.run_command(
+            ["/bin/sh", "-c", command],
+            params.get("label", "shell"),
+            target,
+            {"command": command},
+            timeout=timeout,
+        )
+
+    reg("local_shell", "cli", "Run a shell command on the Argus host (approval).", local_shell, approval=True)
+
+    def webshell_exec(target, params):
+        base = str(params.get("url") or "")
+        command = str(params.get("command") or "")
+        if not base:
+            return Result(task_id="", status="failed", summary="webshell_exec: no webshell url")
+        return http.get(base + quote(command))
+
+    reg(
+        "webshell_exec",
+        "browser",
+        "Run a shell command through the uploaded webshell (approval).",
+        webshell_exec,
+        approval=True,
+    )
+
     def hash_crack(target, params):
         hashes = params.get("hashes", [])
         wordlist = params.get("wordlist", "/usr/share/wordlists/rockyou.txt")
@@ -374,13 +460,31 @@ def build_registry(store: EvidenceStore, approved: bool):
     return registry, browser, desktop
 
 
-def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
+def cmd_agent(target: str, max_steps: int | None = None, yes: bool = False,
               llm_url: str | None = None, llm_model: str | None = None, llm_key: str | None = None,
               nuclei: bool = False, ssh_creds: str | None = None,
-              win_creds: str | None = None, win_domain: str | None = None) -> int:
+              win_creds: str | None = None, win_domain: str | None = None,
+              agent: str | None = None, packs: str | None = None,
+              skill_tags: str | None = None, lhost: str | None = None,
+              lport: int = 4444) -> int:
     store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
     memory = Memory(store.base_dir / "memory.db")
     registry, browser, desktop = build_registry(store, approved=yes)
+
+    profile = None
+    pack_names = [p.strip() for p in packs.split(",") if p.strip()] if packs else None
+    tag_list = [t.strip() for t in skill_tags.split(",") if t.strip()] if skill_tags else None
+    if agent:
+        profile = load_agent(agent)
+        if profile is None:
+            print(f"[!] Unknown agent profile: {agent}")
+            return 1
+        if not pack_names and profile.packs:
+            pack_names = list(profile.packs)
+        if not tag_list and profile.tags:
+            tag_list = list(profile.tags)
+    steps = max_steps or (profile.max_steps if profile else 60)
+    goal = profile.goal if profile and profile.goal else f"Pentest {target}, map the app, extract flags"
 
     # Validated-engagement memory: surface earlier solves for this target/goal.
     prior = memory.solve_search(target)
@@ -390,13 +494,16 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
             print(f"    - {solve['summary'][:160]}")
 
     ctx = Context(
-        goal=f"Pentest {target}, map the app, extract flags",
+        goal=goal,
         target=target,
         memory=memory,
         store=store,
         registry=registry,
         approved=yes,
     )
+    if lhost:
+        ctx.set_fact("lhost", lhost)
+        ctx.set_fact("lport", str(lport))
     skills = [
         ReconSkill(),
         WebDetectSkill(),
@@ -409,9 +516,13 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
         IdorSkill(),
         SsrfSkill(),
         SstiSkill(),
+        CorsSkill(),
+        OpenRedirectSkill(),
         CredsHarvestSkill(),
         HashCrackSkill(),
         UploadRceSkill(),
+        FlagHunterSkill(),
+        ContainerEnumSkill(),
         AuthProbeSkill(),
         JwtSkill(),
         PrivescSkill(),
@@ -431,6 +542,8 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
             )
         )
         ctx.set_fact("ssh_target", f"{user}@{target}")
+        ctx.set_fact("username", user)
+        ctx.set_fact("password", passwd)
         skills.append(SshPrivescSkill())
         skills.append(PrivescProofSkill())
         skills.append(BlueTeamSkill())
@@ -451,6 +564,10 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
             Tool(name="win_exec", category="cli", description="Run a command over WinRM.", handler=win_exec)
         )
         ctx.set_fact("win_target", f"{wdomain + '/' if wdomain else ''}{wuser}@{target}")
+        ctx.set_fact("username", wuser)
+        ctx.set_fact("password", wpass)
+        ctx.set_fact("domain", wdomain)
+        ctx.set_fact("dc_ip", target)
         skills.append(WindowsPrivescSkill())
         print(f"[*] Windows enumeration enabled for {ctx.fact('win_target')}")
     llm = LLMClient(base_url=llm_url, model=llm_model, api_key=llm_key)
@@ -458,10 +575,17 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
         print(f"[*] LLM brain enabled: {llm.model} @ {llm.base_url}")
         skills.append(LLMAdvisorSkill(llm))
 
+    if pack_names or tag_list:
+        specs = load_skills(packs=pack_names, tags=tag_list)
+        for spec in specs:
+            skills.append(SpecSkill(spec))
+        label = ", ".join(pack_names) if pack_names else "all packs"
+        print(f"[*] Skill packs: {len(specs)} skills loaded from {label}")
+
     def on_step(skill, proposal, result):
         print(f"[{skill.name}] {proposal['tool']} -> [{result.status.upper()}] {result.summary[:160]}")
 
-    planner = Planner(ctx, skills, max_steps=max_steps, on_step=on_step, recovery=RecoveryEngine(memory, registry.names()))
+    planner = Planner(ctx, skills, max_steps=steps, on_step=on_step, recovery=RecoveryEngine(memory, registry.names()))
     outcome = planner.run()
     browser.close()
     desktop.close()
@@ -498,6 +622,47 @@ def cmd_memory() -> int:
     for f in memory.all_facts(limit=40):
         print(f"  - [{f['target']}] {f['key']} = {f['value'][:120]}")
     memory.close()
+    return 0
+
+
+def cmd_skills(pack: str | None = None, tag: str | None = None, show: str | None = None,
+               as_json: bool = False, limit: int = 200) -> int:
+    if as_json:
+        print(catalog_json())
+        return 0
+    specs = load_skills(packs=[pack] if pack else None, tags=[tag] if tag else None)
+    if show:
+        match = next((s for s in specs if s.id == show), None)
+        if match is None:
+            print(f"Unknown skill: {show}")
+            return 1
+        print(f"{match.id}")
+        print(f"  name:        {match.name}")
+        print(f"  pack:        {match.pack}")
+        print(f"  tool:        {match.tool}")
+        print(f"  tags:        {', '.join(match.tags) or '-'}")
+        print(f"  description: {match.description}")
+        print(f"  requires:    {', '.join(match.requires) or '-'}")
+        print(f"  produces:    {match.produces or '-'}")
+        print(f"  parser:      {match.parser}")
+        print(f"  approval:    {match.approval}")
+        print(f"  max_steps:   {match.max_steps}")
+        return 0
+    stats = catalog_stats()
+    print(f"Argus skill catalog: {stats['skills']} skills, {stats['packs']} packs, {stats['agents']} agents")
+    for spec in specs[:limit]:
+        print(f"  {spec.id:<34} [{spec.pack:<8}] {spec.name}")
+    if len(specs) > limit:
+        print(f"  ... {len(specs) - limit} more (raise --limit)")
+    return 0
+
+
+def cmd_agents() -> int:
+    profiles = load_agents()
+    print(f"Argus agent profiles: {len(profiles)}")
+    for profile in profiles:
+        print(f"  {profile.name:<10} {profile.description}")
+        print(f"             packs: {', '.join(profile.packs) or '-'} | tags: {', '.join(profile.tags) or '-'} | max_steps: {profile.max_steps}")
     return 0
 
 
@@ -551,7 +716,7 @@ def main():
 
     p_agent = sub.add_parser("agent", help="Autonomous planner/executor run against a target")
     p_agent.add_argument("target")
-    p_agent.add_argument("--max-steps", type=int, default=60)
+    p_agent.add_argument("--max-steps", type=int, default=None)
     p_agent.add_argument("--yes", action="store_true", help="Auto-approve gated actions (authorized labs only)")
     p_agent.add_argument("--llm-url", default=None, help="OpenAI-compatible base URL (e.g. http://localhost:11434/v1)")
     p_agent.add_argument("--llm-model", default=None, help="Model name for the LLM brain")
@@ -560,6 +725,20 @@ def main():
     p_agent.add_argument("--ssh-creds", default=None, help="user:password for SSH enumeration (e.g. user:password)")
     p_agent.add_argument("--win-creds", default=None, help="user:password for Windows/WinRM enumeration")
     p_agent.add_argument("--win-domain", default=None, help="Windows domain for --win-creds")
+    p_agent.add_argument("--agent", default=None, help="Agent profile (see 'argus agents')")
+    p_agent.add_argument("--packs", default=None, help="Comma-separated skill packs (see 'argus skills')")
+    p_agent.add_argument("--skill-tags", default=None, help="Comma-separated tags to filter pack skills")
+    p_agent.add_argument("--lhost", default=None, help="Your listener IP for payload skills")
+    p_agent.add_argument("--lport", type=int, default=4444, help="Listener port for payload skills")
+
+    p_skills = sub.add_parser("skills", help="List or inspect declarative skill packs")
+    p_skills.add_argument("--pack", default=None)
+    p_skills.add_argument("--tag", default=None)
+    p_skills.add_argument("--show", default=None)
+    p_skills.add_argument("--json", action="store_true")
+    p_skills.add_argument("--limit", type=int, default=200)
+
+    sub.add_parser("agents", help="List agent profiles")
 
     p_payload = sub.add_parser("payload", help="Build a reverse-shell payload with msfvenom (authorized labs only)")
     p_payload.add_argument("--platform", choices=list(PAYLOAD_PRESETS) + list(payload_lib.TEMPLATES), required=True)
@@ -586,7 +765,29 @@ def main():
         return 0
 
     if args.cmd == "agent":
-        return cmd_agent(args.target, args.max_steps, args.yes, args.llm_url, args.llm_model, args.llm_key, args.nuclei, args.ssh_creds, args.win_creds, args.win_domain)
+        return cmd_agent(
+            args.target,
+            args.max_steps,
+            args.yes,
+            args.llm_url,
+            args.llm_model,
+            args.llm_key,
+            args.nuclei,
+            args.ssh_creds,
+            args.win_creds,
+            args.win_domain,
+            args.agent,
+            args.packs,
+            args.skill_tags,
+            args.lhost,
+            args.lport,
+        )
+
+    if args.cmd == "skills":
+        return cmd_skills(args.pack, args.tag, args.show, args.json, args.limit)
+
+    if args.cmd == "agents":
+        return cmd_agents()
 
     if args.cmd == "memory":
         return cmd_memory()

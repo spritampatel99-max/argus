@@ -1,0 +1,14 @@
+pack: network
+description: Network services, discovery and packet-level checks.
+skills:
+  - {id: net-rpcinfo, name: RPC services, tool: cli, argv: [rpcinfo, -p, "{target}"], tags: [network, rpc], parser: lines, produces: rpc_services, timeout: 60}
+  - {id: net-showmount, name: NFS exports, tool: cli, argv: [showmount, -e, "{target}"], tags: [network, nfs], parser: lines, produces: nfs_exports, timeout: 60}
+  - {id: net-nbtscan, name: NetBIOS names, tool: cli, argv: [nbtscan, "{target}"], tags: [network, netbios], parser: lines, produces: netbios_names, timeout: 60}
+  - {id: net-snmpwalk, name: SNMP walk (public), tool: cli, argv: [snmpwalk, -v2c, -c, public, "{target}"], tags: [network, snmp], parser: lines, produces: snmp_walk, timeout: 120}
+  - {id: net-onesixtyone, name: SNMP community scan, tool: cli, argv: [onesixtyone, "{target}", public], tags: [network, snmp], parser: lines, produces: snmp_communities, timeout: 60}
+  - {id: net-masscan, name: Masscan all TCP ports, tool: cli, argv: [masscan, "{target}", -p1-65535, --rate, "2000"], tags: [network, scan, ports], parser: lines, produces: masscan, timeout: 600, approval: true}
+  - {id: net-arp-scan, name: ARP scan local network, tool: cli, argv: [arp-scan, -l], tags: [network, discovery], parser: lines, produces: arp_scan, timeout: 120}
+  - {id: net-netdiscover, name: Netdiscover subnet, tool: cli, argv: [netdiscover, -r, "{target}/24"], tags: [network, discovery], parser: lines, produces: netdiscover, timeout: 60, approval: true}
+  - {id: net-tcpdump, name: Capture 20 packets, tool: cli, argv: [tcpdump, -i, any, -c, "20", -nn], tags: [network, capture], parser: lines, produces: tcpdump, timeout: 60, approval: true}
+  - {id: net-http-banner, name: HTTP banner grab, tool: cli, argv: [nc, -nv, -w, "3", "{target}", "80"], tags: [network, banner], parser: text, produces: http_banner, timeout: 20}
+  - {id: net-ssh-banner, name: SSH banner grab, tool: cli, argv: [nc, -nv, -w, "3", "{target}", "22"], tags: [network, banner], parser: text, produces: ssh_banner, timeout: 20}
