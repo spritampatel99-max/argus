@@ -88,7 +88,8 @@ python3 main.py payload --platform windows --lhost <YOUR-IP> --lport 4444
 - **GUI control** - opens apps, types, clicks and screenshots on your desktop
 - **Self-healing** - when a step fails it tries another tool, installs what's missing, and remembers the fix
 - **Reports** - a Markdown report + SARIF file for every run
-- **Payload builder** - Android APK, Windows EXE, Linux ELF and macOS payloads with msfvenom, plus the matching listener command
+- **Payload builder** - Android APK, Windows EXE, Linux ELF and macOS payloads with msfvenom, plus the matching listener command; a payload library with multi-function PHP/JSP webshells and bash/python/php/powershell reverse shells
+- **Webshell console** - `python3 main.py webshell <url>` gives you an interactive command line on a compromised host over HTTP (works when the VPN blocks reverse shells)
 
 ---
 
