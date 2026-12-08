@@ -116,3 +116,21 @@ Researched: 2026-12-07. Purpose: find the best skill libraries and agent pattern
 3. `hardw00t/ai-security-arsenal` (skill file architecture)
 4. `murrtada/bug-bounty-agent-skills` (triage discipline)
 5. `tidynest/raven-nest-mcp` (typed tool layer)
+
+## 8. Second research pass (2026-12-08)
+
+New sources reviewed for gaps (XXE, API, OSINT, deserialization, race, CORS, open redirect):
+
+| Repo | What it offers | Argus use |
+|---|---|---|
+| `smartworldarafath/REA_Skill` | 63 PayloadsAllTheThings payload skills (XXE, deserialization, smuggling, CORS, open redirect, race...) | Payload reference for upcoming probes |
+| `akashrpatil/awesome-offensive-security-skills` | 191+ offensive skills incl. XXE OOB, CSRF bypasses, race conditions, host header, cache poisoning | Next probe batch |
+| `six2dez/burp-ai-agent` | Burp-driven agent with a severity-class table (SQLi/CMDI/SSTI/XXE/NoSQL/LDAP...) | Classification vocabulary |
+| `semgrep/skills` | Secure-code patterns per vuln class | Defensive review (blue team) |
+| `smixs/osint-skill`, `frangelbarrera/osint-agent-skills` | OSINT methodology, 5-phase intelligence cycle | Future OSINT skill |
+| `farmage/opencode-skills`, `composio-community/opencode-skills` | OpenCode SKILL.md layout and installers | Packaging conventions |
+| `qyb156/PoisonedSkills` | 1,070 adversarial skill samples (supply-chain poisoning) | Why third-party skills must be vetted |
+
+Integrated from this pass: SSTI probe (`{{7*7}}` canary), CORS/open-redirect probes pending,
+blue-team audit (`blue_audit`), cloud enumeration (`cloud_enum`), Windows privesc (`windows_privesc`),
+and the msfvenom payload builder (Android/Windows/Linux/macOS).
