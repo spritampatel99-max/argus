@@ -127,12 +127,41 @@ python3 main.py agent 10.0.0.5 --yes --packs ad,creds --skill-tags kerberos
 | payload | 8 | msfvenom payload generation |
 | shell | 14 | approval-gated shell post-exploitation and local pipelines |
 
+### Bash shell skills (`argus/shell-skills/`)
+
+In addition to declarative YAML pack skills, Argus loads **Bash shell skills**
+from `argus/shell-skills/`. They run through the same approval-gated
+`local_shell` tool (never a raw shell on the target), substitute `{target}`,
+`{base_url}`, `{wordlist}`, `{lhost}`, `{lport}` placeholders with `shlex.quote`,
+and refuse catastrophic host-wide commands.
+
+| Shell skill | Focus |
+|-------------|-------|
+| `recon` | ping, nmap top/full ports, DNS, whois, whatweb, nikto, ffuf fuzzing |
+| `web_probes` | SQLi error/UNION, XSS reflection, LFI /etc/passwd & flag file, command injection, open redirect, CORS |
+| `privesc` | identity, sudo NOPASSWD, SUID, capabilities, cron, writable auth files, Docker sockets, kernel |
+| `flag_hunter` | bounded flag search (ICSS{...}, THM{...}, etc.) incl. base64 peeling through a foothold |
+| `upload_rce` | DVWA-style PHP webshell upload + execution proof |
+| `ssh_privesc` | SSH privesc enumeration + flag hunt |
+
+Run shell skills with:
+
+```bash
+python3 main.py agent 10.0.0.5 --yes --shell-skills recon,web_probes,privesc,flag_hunter
+python3 main.py agent 10.0.0.5 --yes --shell-skills upload_rce  # needs DVWA login/upload URLs
+```
+
 Pack commands run from a fixed binary allow-list with argv arrays by default.
-Shell-powered skills are available too: they run through an approval-gated
-shell tool, substitute every placeholder with `shlex.quote`, and refuse
-catastrophic host-wide commands. Exploit-tagged skills require `--yes` or
-approval. Add your own pack by dropping a YAML file in `argus/packs/` and a
-profile in `argus/agents/agents.yaml`.
+Exploit-tagged skills require `--yes` or approval. Add your own pack by dropping
+a YAML file in `argus/packs/` and a profile in `argus/agents/agents.yaml`. Add
+your own shell skill by dropping an executable `.sh` in `argus/shell-skills/`.
+
+## Future integrations (see GITHUB_RESEARCH.md)
+
+- **LinPEAS** (`carlospolop/PEASS-ng`) — bundle as `shell-skills/linpeas.sh`
+- **LinEnum-ng** (`strikoder/LinEnum-ng`) — alternative privesc enumerator
+- **arrow** (`dpereowei/arrow`) — bash-first web PoC probes (XSS/SQLi/cmd-injection)
+- **Recon-tool** (`st4ns3c/Recon-tool`) — additional recon checks
 
 ## Safety (built in)
 

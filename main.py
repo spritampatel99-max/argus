@@ -35,6 +35,7 @@ from argus.skillpack import (
     load_skills,
     validate_pack_argv,
 )
+from argus.shell_skill_runner import load_shell_skills
 from argus.ssh_client import SshSession
 from argus.safety import requires_approval as _requires_approval
 from argus.safety import shell_refusal
@@ -466,7 +467,7 @@ def cmd_agent(target: str, max_steps: int | None = None, yes: bool = False,
               win_creds: str | None = None, win_domain: str | None = None,
               agent: str | None = None, packs: str | None = None,
               skill_tags: str | None = None, lhost: str | None = None,
-              lport: int = 4444) -> int:
+              lport: int = 4444, shell_skills: str | None = None) -> int:
     store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
     memory = Memory(store.base_dir / "memory.db")
     registry, browser, desktop = build_registry(store, approved=yes)
@@ -581,6 +582,13 @@ def cmd_agent(target: str, max_steps: int | None = None, yes: bool = False,
             skills.append(SpecSkill(spec))
         label = ", ".join(pack_names) if pack_names else "all packs"
         print(f"[*] Skill packs: {len(specs)} skills loaded from {label}")
+
+    shell_names = [s.strip() for s in shell_skills.split(",") if s.strip()] if shell_skills else None
+    shell_skills_list = load_shell_skills(names=shell_names)
+    for shell_skill in shell_skills_list:
+        skills.append(shell_skill)
+    if shell_skills_list:
+        print(f"[*] Shell skills: {len(shell_skills_list)} loaded: {', '.join(s.label for s in shell_skills_list)}")
 
     def on_step(skill, proposal, result):
         print(f"[{skill.name}] {proposal['tool']} -> [{result.status.upper()}] {result.summary[:160]}")
@@ -730,6 +738,11 @@ def main():
     p_agent.add_argument("--skill-tags", default=None, help="Comma-separated tags to filter pack skills")
     p_agent.add_argument("--lhost", default=None, help="Your listener IP for payload skills")
     p_agent.add_argument("--lport", type=int, default=4444, help="Listener port for payload skills")
+    p_agent.add_argument(
+        "--shell-skills",
+        default=None,
+        help="Comma-separated shell skills to load (see argus/shell-skills/). e.g. recon,web_probes,privesc,flag_hunter,upload_rce,ssh_privesc",
+    )
 
     p_skills = sub.add_parser("skills", help="List or inspect declarative skill packs")
     p_skills.add_argument("--pack", default=None)
@@ -781,6 +794,7 @@ def main():
             args.skill_tags,
             args.lhost,
             args.lport,
+            args.shell_skills,
         )
 
     if args.cmd == "skills":
