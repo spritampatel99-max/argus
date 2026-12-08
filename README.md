@@ -156,6 +156,30 @@ Exploit-tagged skills require `--yes` or approval. Add your own pack by dropping
 a YAML file in `argus/packs/` and a profile in `argus/agents/agents.yaml`. Add
 your own shell skill by dropping an executable `.sh` in `argus/shell-skills/`.
 
+## Polyglot pentest toolkit (`argus/polyglot/`)
+
+Argus now includes language-specific modules showing when to use each language in
+cybersecurity:
+
+| Language | Role | Example |
+|----------|------|---------|
+| Python | Malware analysis, security tools, automation, network scanning, AI/ML threat detection | Core Argus (`main.py`, `argus/skills/`) |
+| Bash/Shell | Linux sysadmin, automation, Unix incident response | `argus/shell-skills/*.sh` |
+| C/C++ | Exploit dev, reverse engineering, memory-vuln research | `polyglot/c/bof_detect.c` (buffer-overflow offset finder) |
+| Assembly | Reverse engineering, shellcode writing | `polyglot/asm/execve_sh.nasm` (x86_64 `/bin/sh` shellcode) |
+| JavaScript | Web app security, XSS, browser attacks | `polyglot/javascript/xss_payloads.js` |
+| SQL | Database security, SQLi, SIEM/log queries | `polyglot/sql/sqli_payloads.sql` |
+| PowerShell | Windows, Active Directory, enterprise IR | `polyglot/powershell/ad_enum.ps1` |
+| Go / Rust | Modern security tools, CLI tools, systems programming | `polyglot/go/port_scanner.go`, `polyglot/rust/port_scanner.rs` |
+
+Run the compiled polyglot tools through a shell skill:
+
+```bash
+python3 main.py agent 10.0.0.5 --yes --shell-skills polyglot
+```
+
+See `argus/polyglot/README.md` and `GITHUB_RESEARCH.md` for details.
+
 ## Future integrations (see GITHUB_RESEARCH.md)
 
 - **LinPEAS** (`carlospolop/PEASS-ng`) — bundle as `shell-skills/linpeas.sh`
