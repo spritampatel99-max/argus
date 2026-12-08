@@ -30,7 +30,7 @@ from argus.skills.dvwa import DvwaSkill
 from argus.skills.privesc import PrivescSkill
 from argus.skills.recon import ReconSkill, WebDetectSkill
 from argus.skills.report import build_report
-from argus.skills.ssh_privesc import SshPrivescSkill
+from argus.skills.ssh_privesc import PrivescProofSkill, SshPrivescSkill
 from argus.skills.upload import UploadRceSkill
 from argus.skills.web_enum import DirEnumSkill, SqliSkill
 from argus.skills.web_probes import (
@@ -38,6 +38,7 @@ from argus.skills.web_probes import (
     LfiSkill,
     NucleiSkill,
     SsrfSkill,
+    SstiSkill,
     SurfaceSkill,
     XssSkill,
 )
@@ -260,6 +261,7 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
         LfiSkill(),
         IdorSkill(),
         SsrfSkill(),
+        SstiSkill(),
         UploadRceSkill(),
         AuthProbeSkill(),
         JwtSkill(),
@@ -281,6 +283,7 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
         )
         ctx.set_fact("ssh_target", f"{user}@{target}")
         skills.append(SshPrivescSkill())
+        skills.append(PrivescProofSkill())
         print(f"[*] SSH enumeration enabled for {user}@{target}")
     llm = LLMClient(base_url=llm_url, model=llm_model, api_key=llm_key)
     if llm.available():

@@ -284,6 +284,28 @@ class SsrfSkill(_QueueProbe):
         return finished
 
 
+class SstiSkill(_QueueProbe):
+    name = "ssti_probe"
+    description = "Probe parameters for server-side template injection with a math canary."
+    max_steps = 6
+
+    CANARY = "ARGUSSSTI7Q"
+
+    def payload(self, ctx: Context) -> Optional[str]:
+        return "{{7*7}}" + self.CANARY
+
+    def handle(self, ctx: Context, result: Result) -> None:
+        text = _text(result)
+        if "49" in text and self.CANARY in text:
+            url, param, payload = self._pending or ("", "", "")
+            ctx.validator.add(
+                title=f"ssti: template evaluated in '{param}'",
+                evidence=f"GET {url}\npayload={payload}\nresponse contained 49 + canary",
+                proof_level=3,
+            )
+            ctx.set_fact(f"ssti:{param}", {"url": url}, source=self.name)
+
+
 class NucleiSkill(Skill):
     name = "nuclei"
     description = "Run Nuclei templates against the web root."
