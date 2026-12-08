@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +30,7 @@ from argus.skills.ad import AdEnumSkill
 from argus.skills.auth import AuthProbeSkill, JwtSkill
 from argus.skills.blue import BlueTeamSkill
 from argus.skills.cloud import CloudEnumSkill
+from argus.skills.creds import CredsHarvestSkill, HashCrackSkill
 from argus.skills.dvwa import DvwaSkill
 from argus.skills.privesc import PrivescSkill
 from argus.skills.recon import ReconSkill, WebDetectSkill
@@ -273,6 +275,55 @@ def build_registry(store: EvidenceStore, approved: bool):
         )
 
     reg("install_tool", "cli", "Install a missing tool with apt (approval).", install_tool, needs_target=False)
+
+    def hash_crack(target, params):
+        hashes = params.get("hashes", [])
+        wordlist = params.get("wordlist", "/usr/share/wordlists/rockyou.txt")
+
+        def fmt(h):
+            h = h.strip()
+            if h.startswith("$6$"): return "sha512crypt"
+            if h.startswith("$5$"): return "sha256crypt"
+            if h.startswith("$1$"): return "md5crypt"
+            if h.startswith("$2"): return "bcrypt"
+            if re.fullmatch(r"[a-f0-9]{32}", h, re.I): return "raw-md5"
+            if re.fullmatch(r"[a-f0-9]{40}", h, re.I): return "raw-sha1"
+            if re.fullmatch(r"[a-f0-9]{64}", h, re.I): return "raw-sha256"
+            return None
+
+        groups = {}
+        for h in hashes:
+            f = fmt(h)
+            if f:
+                groups.setdefault(f, []).append(h.strip())
+        cracked, logs = {}, []
+        for f, hs in groups.items():
+            hfile = store.base_dir / "tasks" / f"hashes_{f}.txt"
+            hfile.parent.mkdir(parents=True, exist_ok=True)
+            hfile.write_text("\n".join(hs) + "\n")
+            proc = subprocess.run(["john", f"--format={f}", f"--wordlist={wordlist}", str(hfile)], capture_output=True, text=True, timeout=900)
+            # Map each hash individually: for bare hashes john --show prints "?:password".
+            for h in hs:
+                one = store.base_dir / "tasks" / f"one_{h[:10]}.txt"
+                one.write_text(h + "\n")
+                show = subprocess.run(["john", f"--format={f}", "--show", str(one)], capture_output=True, text=True, timeout=60)
+                for line in show.stdout.splitlines():
+                    if ":" in line and not line.startswith("0 "):
+                        pw = line.split(":")[1].strip()
+                        if pw:
+                            cracked[h] = pw
+                        break
+            logs.append(store.save_log(f"hash_crack_{f}", (proc.stdout or "") + (proc.stderr or "")))
+        log = logs[0] if logs else store.save_log("hash_crack", "no supported hashes")
+        return Result(
+            task_id="",
+            status="success" if cracked else "failed",
+            summary=f"cracked {len(cracked)}/{len(hashes)} hashes",
+            data={"cracked": cracked, "log_file": str(log)},
+            evidence_files=[str(p) for p in logs],
+        )
+
+    reg("hash_crack", "cli", "Crack hashes with John (rockyou).", hash_crack, needs_target=False)
     return registry, browser, desktop
 
 
@@ -311,6 +362,8 @@ def cmd_agent(target: str, max_steps: int = 40, yes: bool = False,
         IdorSkill(),
         SsrfSkill(),
         SstiSkill(),
+        CredsHarvestSkill(),
+        HashCrackSkill(),
         UploadRceSkill(),
         AuthProbeSkill(),
         JwtSkill(),
