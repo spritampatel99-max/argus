@@ -1,0 +1,53 @@
+# Approval and limit policy for specialist assessments.
+#
+# Passive steps can run without an approval flag once scope is authorized.
+# Active and destructive steps are blocked until the operator re-runs with
+# `--approve active` / `--approve destructive` (or names a specialist/op).
+version: 1
+
+required_authorization: true
+
+risk:
+  passive:
+    requires_approval: false
+    requires_destructive_approval: false
+  active:
+    requires_approval: true
+    requires_destructive_approval: false
+  destructive:
+    requires_approval: true
+    requires_destructive_approval: true
+
+limits:
+  default_timeout_seconds: 600
+  max_timeout_seconds: 3600
+  # Ceiling for parallel task execution. Orchestration is sequential today
+  # (one task at a time), so this is a cap for future/concurrent runs.
+  max_concurrency: 3
+  max_findings_per_specialist: 500
+  max_tasks: 25
+
+operations:
+  ATHENA: [methodology, triage_guidance, report_guidance]
+  HERMES: [passive_intel, active_intel]
+  ECHO: [username_lookup]
+  VIGIL: [template_scan, tech_scan, exposure_scan, misconfig_scan, cve_scan, tls_scan, network_scan]
+  VANGUARD: [app_assessment, exploit_validation]
+
+# Default risk when an adapter does not declare one.
+risk_by_operation:
+  ATHENA.methodology: passive
+  ATHENA.triage_guidance: passive
+  ATHENA.report_guidance: passive
+  HERMES.passive_intel: passive
+  HERMES.active_intel: active
+  ECHO.username_lookup: passive
+  VIGIL.template_scan: active
+  VIGIL.tech_scan: active
+  VIGIL.exposure_scan: active
+  VIGIL.misconfig_scan: active
+  VIGIL.cve_scan: active
+  VIGIL.tls_scan: active
+  VIGIL.network_scan: active
+  VANGUARD.app_assessment: active
+  VANGUARD.exploit_validation: destructive

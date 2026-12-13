@@ -1,0 +1,21 @@
+pack: recon
+description: Host discovery, port/service scanning, DNS and web fingerprinting.
+skills:
+  - {id: recon-ping, name: Ping host, tool: cli, argv: [ping, -c, "2", "{target}"], tags: [recon, host], parser: text, produces: recon_ping, timeout: 20}
+  - {id: recon-nmap-top, name: Nmap top ports, tool: cli, argv: [nmap, -Pn, -sV, --top-ports, "200", "{target}"], tags: [recon, nmap, ports], parser: lines, produces: nmap_top, timeout: 240}
+  - {id: recon-nmap-full, name: Nmap full TCP scan, tool: cli, argv: [nmap, -Pn, -p-, --min-rate, "2000", "{target}"], tags: [recon, nmap, ports], parser: lines, produces: nmap_full, timeout: 600, approval: true}
+  - {id: recon-nmap-udp, name: Nmap UDP top ports, tool: cli, argv: [nmap, -Pn, -sU, --top-ports, "50", "{target}"], tags: [recon, nmap, udp], parser: lines, produces: nmap_udp, timeout: 300}
+  - {id: recon-nmap-vuln, name: Nmap vulnerability scripts, tool: cli, argv: [nmap, -Pn, -sV, --script, vuln, "{target}"], tags: [recon, nmap, vuln], parser: lines, produces: nmap_vuln, timeout: 600, approval: true}
+  - {id: recon-whois, name: WHOIS lookup, tool: cli, argv: [whois, "{target}"], tags: [recon, dns], parser: text, produces: whois, timeout: 30}
+  - {id: recon-dig-any, name: DNS ANY record, tool: cli, argv: [dig, +short, any, "{target}"], tags: [recon, dns], parser: text, produces: dns_any, timeout: 20}
+  - {id: recon-dig-axfr, name: DNS zone transfer, tool: cli, argv: [dig, axfr, "{target}"], tags: [recon, dns], parser: text, produces: dns_axfr, timeout: 30}
+  - {id: recon-host-a, name: Host A/AAAA/MX records, tool: cli, argv: [host, -a, "{target}"], tags: [recon, dns], parser: text, produces: dns_host, timeout: 20}
+  - {id: recon-traceroute, name: Traceroute, tool: cli, argv: [traceroute, -m, "15", "{target}"], tags: [recon, network], parser: text, produces: traceroute, timeout: 60}
+  - {id: recon-whatweb, name: WhatWeb fingerprint, tool: cli, argv: [whatweb, -a, "3", "{base_url}"], tags: [recon, web], parser: text, produces: whatweb, timeout: 90}
+  - {id: recon-http-headers, name: HTTP response headers, tool: http, method: GET, url: "{base_url}/", tags: [recon, web], parser: text, produces: http_root}
+  - {id: recon-robots, name: Fetch robots.txt, tool: http, method: GET, url: "{base_url}/robots.txt", tags: [recon, web], parser: text, produces: robots_txt}
+  - {id: recon-sitemap, name: Fetch sitemap.xml, tool: http, method: GET, url: "{base_url}/sitemap.xml", tags: [recon, web], parser: text, produces: sitemap_xml}
+  - {id: recon-security-txt, name: Fetch security.txt, tool: http, method: GET, url: "{base_url}/.well-known/security.txt", tags: [recon, web], parser: text, produces: security_txt}
+  - {id: recon-nikto, name: Nikto web scan, tool: cli, argv: [nikto, -h, "{base_url}", -maxtime, 120s], tags: [recon, web, scan], parser: lines, produces: nikto, timeout: 180, approval: true}
+  - {id: recon-ffuf-common, name: FFUF common directories, tool: cli, argv: [ffuf, -u, "{base_url}/FUZZ", -w, "{wordlist}", -s], tags: [recon, web, fuzz], parser: lines, produces: ffuf_common, timeout: 300}
+  - {id: recon-ssl-scan, name: TLS cipher/cert scan, tool: cli, argv: [nmap, -Pn, -p, "443", --script, ssl-cert,ssl-enum-ciphers, "{target}"], tags: [recon, tls], parser: lines, produces: tls_scan, timeout: 180}

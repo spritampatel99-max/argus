@@ -1,0 +1,11 @@
+{
+  "authorization_id": "LAB-ONLY-REPLACE-ME",
+  "authorization_note": "Replace with the written authorization reference before testing anything.",
+  "allow": [
+    "127.0.0.1"
+  ],
+  "exclude": [],
+  "permitted_operations": [],
+  "window_start": "",
+  "window_end": ""
+}

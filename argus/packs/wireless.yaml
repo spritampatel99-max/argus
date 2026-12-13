@@ -1,0 +1,12 @@
+pack: wireless
+description: Wi-Fi, Bluetooth and radio reconnaissance.
+skills:
+  - {id: wifi-interfaces, name: Wireless interfaces, tool: cli, argv: [iwconfig], tags: [wireless, wifi], parser: text, produces: wifi_interfaces, timeout: 20}
+  - {id: wifi-rfkill, name: Radio kill switches, tool: cli, argv: [rfkill, list], tags: [wireless, wifi], parser: text, produces: wifi_rfkill, timeout: 20}
+  - {id: wifi-nmcli, name: Nearby Wi-Fi networks, tool: cli, argv: [nmcli, dev, wifi], tags: [wireless, wifi, scan], parser: lines, produces: wifi_nmcli, timeout: 60}
+  - {id: wifi-airmon, name: Monitor-mode interfaces, tool: cli, argv: [airmon-ng], tags: [wireless, wifi], parser: lines, produces: wifi_airmon, timeout: 30}
+  - {id: wifi-wash, name: WPS scan, tool: cli, argv: [wash, -i, "{wifi_iface}"], tags: [wireless, wifi, wps], requires: [wifi_iface], parser: lines, produces: wifi_wps, timeout: 120, approval: true}
+  - {id: wifi-airodump, name: Capture Wi-Fi beacons, tool: cli, argv: [airodump-ng, "{wifi_iface}"], tags: [wireless, wifi, capture], requires: [wifi_iface], parser: lines, produces: wifi_aps, timeout: 60, approval: true}
+  - {id: wifi-bettercap, name: Bettercap Wi-Fi recon, tool: cli, argv: [bettercap, -iface, "{wifi_iface}", -eval, "net.probe on; sleep 8; net.show; exit"], tags: [wireless, wifi], requires: [wifi_iface], parser: lines, produces: bettercap_wifi, timeout: 60, approval: true}
+  - {id: wifi-bluetooth, name: Bluetooth classic scan, tool: cli, argv: [hcitool, scan], tags: [wireless, bluetooth], parser: lines, produces: bt_devices, timeout: 30}
+  - {id: wifi-btlescan, name: Bluetooth LE scan, tool: cli, argv: [hcitool, lescan], tags: [wireless, bluetooth, ble], parser: lines, produces: btle_devices, timeout: 30}

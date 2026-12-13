@@ -1,0 +1,119 @@
+# Argus specialist integrations.
+#
+# These are defaults. Every value can be overridden here, and the environment
+# can point Argus at a different directory with ARGUS_CONFIG_DIR.
+# Argus never installs upstream tools and never downloads templates or data.
+version: 1
+
+settings:
+  default_timeout_seconds: 600
+  max_findings_per_specialist: 500
+
+integrations:
+  # ATHENA (Claude-BugHunter) is a read-only knowledge layer.
+  # Point skills_path at the upstream `skills/` directory, or set
+  # ARGUS_ATHENA_SKILLS. Argus reads SKILL.md frontmatter only.
+  athena:
+    enabled: true
+    skills_path: ""
+    max_skill_bytes: 12000
+    methodology_categories: []
+
+  # HERMES (SpiderFoot). Set home to a SpiderFoot clone, or set
+  # ARGUS_SPIDERFOOT_HOME. Three module groups are kept separate:
+  # passive (no direct target traffic beyond normal DNS/web requests),
+  # active (port scans, brute force), and third-party API modules (disabled).
+  hermes:
+    enabled: true
+    home: ""
+    python: ""
+    sf_script: sf.py
+    timeout_seconds: 900
+    max_threads: 3
+    passive_modules:
+      - sfp_dnsresolve
+      - sfp_dnsraw
+      - sfp_dnscommonsrv
+      - sfp_whois
+      - sfp_sslcert
+      - sfp_crt
+      - sfp_certspotter
+      - sfp_spider
+      - sfp_robots
+      - sfp_sitemap
+      - sfp_pageinfo
+      - sfp_webframework
+      - sfp_webserver
+      - sfp_cookie
+      - sfp_errors
+      - sfp_strangeheaders
+      - sfp_webanalytics
+      - sfp_google_tag_manager
+      - sfp_archiveorg
+      - sfp_commoncrawl
+    active_modules:
+      - sfp_dnsbrute
+      - sfp_dnszonexfer
+      - sfp_portscan_tcp
+      - sfp_tool_nmap
+      - sfp_tool_whatweb
+      - sfp_tool_wafw00f
+      - sfp_tool_testsslsh
+    third_party_modules: []
+
+  # ECHO (Sherlock). Contacts third-party sites for a supplied username.
+  echo:
+    enabled: true
+    binary: sherlock
+    timeout_seconds: 300
+    request_timeout_seconds: 20
+    local_site_data: true
+    max_sites: 0
+
+  # VIGIL (Nuclei). Template matches are unverified signals.
+  # `templates_dir` is required before task settings may name custom templates.
+  vigil:
+    enabled: true
+    binary: nuclei
+    timeout_seconds: 900
+    rate_limit: 25
+    concurrency: 10
+    request_timeout: 10
+    severities: [low, medium, high, critical]
+    allow_interactsh: false
+    omit_raw: true
+    templates_dir: ""
+    profiles:
+      exposure:
+        tags: [exposure, misconfig, tech]
+      tech:
+        tags: [tech, detect]
+      misconfig:
+        tags: [misconfig, exposure]
+        severities: [low, medium, high, critical]
+      cves:
+        tags: [cve]
+        severities: [medium, high, critical]
+      network:
+        tags: [dns, ssl, tcp]
+        severities: [info, low, medium, high, critical]
+      tls:
+        tags: [ssl, tls]
+        severities: [info, low, medium, high]
+      custom:
+        templates: []
+
+  # VANGUARD (Strix). Requires Docker and an LLM provider.
+  # Credentials are read from the environment and never written to evidence.
+  vanguard:
+    enabled: true
+    binary: strix
+    timeout_seconds: 3600
+    scan_mode: standard
+    max_turns: 60
+    max_budget: null
+    require_docker: true
+    require_llm_env: true
+    llm_env_vars: [STRIX_LLM]
+    api_key_env_vars: [LLM_API_KEY]
+    runs_dir: strix_runs

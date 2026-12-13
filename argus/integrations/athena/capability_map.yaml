@@ -1,0 +1,156 @@
+version: 1
+# Argus-authored mapping from assessment categories to upstream skill names.
+# Skills are read read-only from the operator's Claude-BugHunter install.
+attribution: >
+  Methodology skills are provided by Claude-BugHunter
+  (https://github.com/elementalsouls/Claude-BugHunter), MIT-licensed code with
+  CC-BY-4.0 content. Argus reads the SKILL.md metadata at runtime and does not
+  redistribute the upstream content.
+
+categories:
+  web_security:
+    terms: [web, xss, sqli, ssrf, idor, csrf, upload, lfi, rce, ssti, api]
+    skills:
+      - web2-recon
+      - bb-methodology
+      - hunt-xss
+      - hunt-sqli
+      - hunt-ssrf
+      - hunt-idor
+      - hunt-csrf
+      - hunt-file-upload
+      - hunt-lfi
+      - hunt-rce
+      - hunt-ssti
+      - hunt-api-misconfig
+    checklist:
+      - Confirm the asset is in the authorized scope and the test account is yours.
+      - Reproduce the issue with the smallest request that demonstrates impact.
+      - Capture request/response pairs and redact third-party PII.
+      - Check whether the behaviour is documented or already known.
+      - Record verification state as unverified until manual reproduction succeeds.
+
+  api_security:
+    terms: [api, graphql, rest, swagger, openapi, jwt, oauth, grpc]
+    skills:
+      - hunt-api-misconfig
+      - hunt-graphql
+      - hunt-jwt-crypto
+      - hunt-oauth
+      - hunt-spa-api
+      - hunt-shadow-api
+    checklist:
+      - Inventory endpoints and authentication requirements before probing.
+      - Test object-level authorization with two accounts you control.
+      - Check token validation, expiry and audience claims.
+      - Verify whether introspection/debug endpoints are intentionally exposed.
+
+  identity:
+    terms: [auth, login, account, username, identity, session, mfa]
+    skills:
+      - hunt-auth-bypass
+      - hunt-ato
+      - hunt-session
+      - hunt-mfa-bypass
+      - hunt-forgot-password
+      - osint-methodology
+    checklist:
+      - Separate account-presence signals from identity confirmation.
+      - Never infer that a username belongs to a specific person.
+      - Test authentication flows only with accounts you own.
+      - Record ambiguous matches for manual review.
+
+  cloud:
+    terms: [aws, azure, gcp, cloud, kubernetes, iam, bucket, s3]
+    skills:
+      - cloud-iam-deep
+      - hunt-cloud-misconfig
+      - hunt-k8s
+      - m365-entra-attack
+    checklist:
+      - Confirm the cloud account and subscription are in scope.
+      - Prefer read-only enumeration before any credential use.
+      - Do not download customer data beyond the agreed proof.
+      - Record every API call and credential source.
+
+  osint:
+    terms: [osint, recon, subdomain, dns, whois, email, username]
+    skills:
+      - offensive-osint
+      - osint-methodology
+      - web2-recon
+      - hunt-subdomain
+      - recon-scope-triage
+    checklist:
+      - Keep collection passive unless active probing is separately approved.
+      - Preserve source URLs and collection timestamps.
+      - Do not contact individuals or bypass access controls.
+      - Correlate discovered assets back to the authorized scope before scanning.
+
+  validation:
+    terms: [triage, validate, false-positive, evidence, severity]
+    skills:
+      - triage-validation
+      - evidence-hygiene
+      - exploit-completion
+      - regression-hunting
+    checklist:
+      - Reproduce the finding from a clean session.
+      - Prove impact beyond a status code or error message.
+      - Use two accounts for access-control claims where applicable.
+      - Downgrade rather than overstate when impact is unproven.
+
+  reporting:
+    terms: [report, writeup, disclosure, remediation]
+    skills:
+      - report-writing
+      - bugcrowd-reporting
+      - redteam-report-template
+      - triage-validation
+    checklist:
+      - State the affected asset, precondition and exact reproduction steps.
+      - Separate confirmed findings from suspected findings.
+      - Redact credentials, tokens and personal data.
+      - Include remediation and a retest recommendation.
+
+  mobile_security:
+    terms: [mobile, android, ios, apk, ipa, deeplink]
+    skills: []
+    checklist:
+      - Confirm the app build and backend are in the authorized scope.
+      - Test deep-link and intent handling with your own accounts.
+      - Check certificate pinning and cleartext-traffic policy before bypass attempts.
+      - Record app version, device/OS and build hash with every finding.
+
+  cryptography:
+    terms: [crypto, tls, ssl, certificate, jwt, hash, encryption, cipher]
+    skills: []
+    checklist:
+      - Record protocol versions, cipher suites and certificate chain.
+      - Verify token signature, audience, expiry and key rotation handling.
+      - Do not claim weak crypto from a scanner banner alone; reproduce the handshake/decrypt path.
+      - Note downgrade and mixed-content exposure separately from confirmed breaks.
+
+  network_exposure:
+    terms: [port, service, banner, firewall, exposure, dns, subdomain-takeover]
+    skills:
+      - hunt-subdomain
+      - web2-recon
+    checklist:
+      - Correlate every exposed service back to the authorized asset inventory.
+      - Confirm banner evidence with a second passive source before reporting.
+      - Flag dangling DNS / takeover candidates for manual verification.
+      - Keep port probing within the approved active window and rate limits.
+
+  infrastructure:
+    terms: [ad, active-directory, smb, ldap, kerberos, vpn, sharepoint, vcenter]
+    skills:
+      - hunt-ldap
+      - hunt-ntlm-info
+      - enterprise-vpn-attack
+      - vmware-vcenter-attack
+      - hunt-sharepoint
+    checklist:
+      - Confirm the identity infrastructure is explicitly authorized.
+      - Avoid lockout-prone authentication attempts.
+      - Record the exact host, service and account used.

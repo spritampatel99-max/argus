@@ -1,0 +1,14 @@
+pack: blue
+description: Defensive audit and log/triage checks.
+skills:
+  - {id: blue-ssh-audit, name: SSH server audit, tool: cli, argv: [ssh-audit, "{target}"], tags: [blue, ssh, audit], parser: lines, produces: ssh_audit, timeout: 120}
+  - {id: blue-nmap-vuln, name: Nmap vuln scripts, tool: cli, argv: [nmap, -Pn, -sV, --script, vuln, "{target}"], tags: [blue, vuln, scan], parser: lines, produces: blue_nmap_vuln, timeout: 600, approval: true}
+  - {id: blue-nikto, name: Nikto web audit, tool: cli, argv: [nikto, -h, "{base_url}", -maxtime, 120s], tags: [blue, web, audit], parser: lines, produces: blue_nikto, timeout: 180, approval: true}
+  - {id: blue-ssh-fail2ban, name: Fail2ban status, tool: ssh, cmd: "fail2ban-client status 2>&1; fail2ban-client status sshd 2>&1", tags: [blue, ssh, defence], requires: [ssh_target], parser: text, produces: blue_fail2ban}
+  - {id: blue-ssh-firewall, name: Firewall rules, tool: ssh, cmd: "ufw status verbose 2>&1; iptables -S 2>&1 | head -60", tags: [blue, firewall], requires: [ssh_target], parser: text, produces: blue_firewall}
+  - {id: blue-ssh-processes, name: Running processes, tool: ssh, cmd: "ps auxww --sort=-%cpu | head -40", tags: [blue, processes], requires: [ssh_target], parser: lines, produces: blue_processes}
+  - {id: blue-ssh-ports, name: Listening ports, tool: ssh, cmd: "ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null", tags: [blue, network], requires: [ssh_target], parser: lines, produces: blue_ports}
+  - {id: blue-ssh-users, name: Accounts and last logins, tool: ssh, cmd: "cat /etc/passwd; echo ---; lastlog 2>/dev/null | head -30; echo ---; last -a 2>/dev/null | head -30", tags: [blue, users], requires: [ssh_target], parser: text, produces: blue_users}
+  - {id: blue-ssh-authlog, name: Authentication anomalies, tool: ssh, cmd: "grep -hE 'Failed password|Accepted|sudo:' /var/log/auth.log /var/log/secure 2>/dev/null | tail -100", tags: [blue, logs], requires: [ssh_target], parser: text, produces: blue_authlog}
+  - {id: blue-ssh-lynis, name: Lynis system audit, tool: ssh, cmd: "lynis audit system --quick 2>&1 | tail -80", tags: [blue, audit], requires: [ssh_target], parser: text, produces: blue_lynis, timeout: 300, approval: true}
+  - {id: blue-ssh-rootkit, name: Rootkit check, tool: ssh, cmd: "chkrootkit 2>&1 | head -60", tags: [blue, malware], requires: [ssh_target], parser: text, produces: blue_rootkit, timeout: 300, approval: true}

@@ -1,0 +1,17 @@
+pack: creds
+description: Credential discovery, anonymous access checks and password attacks.
+skills:
+  - {id: creds-ssh-keyscan, name: SSH host keys, tool: cli, argv: [ssh-keyscan, "{target}"], tags: [creds, ssh, recon], parser: text, produces: ssh_hostkeys, timeout: 30}
+  - {id: creds-ftp-anon, name: Anonymous FTP check, tool: cli, argv: [curl, -s, --max-time, "15", "ftp://{target}/"], tags: [creds, ftp, anon], parser: text, produces: ftp_anon, timeout: 30}
+  - {id: creds-smb-anon, name: Anonymous SMB share list, tool: cli, argv: [smbclient, -L, "//{target}", -N], tags: [creds, smb, anon], parser: lines, produces: smb_anon, timeout: 60}
+  - {id: creds-ldap-anon, name: Anonymous LDAP rootDSE, tool: cli, argv: [ldapsearch, -x, -H, "ldap://{target}", -s, base], tags: [creds, ldap, anon], parser: text, produces: ldap_anon, timeout: 60}
+  - {id: creds-rpc-anon, name: Anonymous RPC enum, tool: cli, argv: [rpcclient, -U, "", -N, "{target}", -c, enumdomusers], tags: [creds, smb, anon], parser: lines, produces: rpc_users, timeout: 60}
+  - {id: creds-hydra-ssh, name: Hydra SSH password spray, tool: cli, argv: [hydra, -l, "{username}", -P, "{wordlist}", -t, "4", -f, "ssh://{target}"], tags: [creds, hydra, ssh], parser: lines, produces: hydra_ssh, timeout: 900, approval: true}
+  - {id: creds-hydra-ftp, name: Hydra FTP password spray, tool: cli, argv: [hydra, -l, "{username}", -P, "{wordlist}", -t, "4", -f, "ftp://{target}"], tags: [creds, hydra, ftp], parser: lines, produces: hydra_ftp, timeout: 600, approval: true}
+  - {id: creds-hydra-smb, name: Hydra SMB password spray, tool: cli, argv: [hydra, -l, "{username}", -P, "{wordlist}", -t, "4", -f, "smb://{target}"], tags: [creds, hydra, smb], parser: lines, produces: hydra_smb, timeout: 600, approval: true}
+  - {id: creds-hydra-mysql, name: Hydra MySQL password spray, tool: cli, argv: [hydra, -l, "{username}", -P, "{wordlist}", -t, "4", -f, "mysql://{target}"], tags: [creds, hydra, mysql], parser: lines, produces: hydra_mysql, timeout: 600, approval: true}
+  - {id: creds-hydra-rdp, name: Hydra RDP password spray, tool: cli, argv: [hydra, -l, "{username}", -P, "{wordlist}", -t, "2", -f, "rdp://{target}"], tags: [creds, hydra, rdp], parser: lines, produces: hydra_rdp, timeout: 900, approval: true}
+  - {id: creds-hydra-postgres, name: Hydra PostgreSQL password spray, tool: cli, argv: [hydra, -l, "{username}", -P, "{wordlist}", -t, "4", -f, "postgres://{target}"], tags: [creds, hydra, postgres], parser: lines, produces: hydra_postgres, timeout: 600, approval: true}
+  - {id: creds-hydra-http-post, name: Hydra HTTP POST form, tool: cli, argv: [hydra, -l, "{username}", -P, "{wordlist}", -f, "{target}", http-post-form, "/login.php:username=^USER^&password=^PASS^&Login=Login:Login failed"], tags: [creds, hydra, web], parser: lines, produces: hydra_http, timeout: 900, approval: true}
+  - {id: creds-kerbrute-users, name: Kerbrute user enumeration, tool: cli, argv: [kerbrute, userenum, -d, "{domain}", --dc, "{dc_ip}", "{wordlist}"], tags: [creds, ad, kerberos], parser: lines, produces: kerbrute_users, timeout: 300, approval: true}
+  - {id: creds-sshpass-login, name: SSH password login check, tool: cli, argv: [sshpass, -p, "{password}", ssh, -o, StrictHostKeyChecking=no, -o, ConnectTimeout=5, "{username}@{target}", id], tags: [creds, ssh], parser: regex, pattern: "uid=[0-9]+\\(", produces: ssh_login, timeout: 30, approval: true}

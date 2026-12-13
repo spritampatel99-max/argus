@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+evidence/
+scope.json
+*.log
+.DS_Store
+session_archive/
+build/
+dist/
+*.egg-info/
