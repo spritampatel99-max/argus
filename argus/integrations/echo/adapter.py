@@ -73,15 +73,21 @@ class EchoIntegration(BaseIntegration):
             )
             result["action"] = "Install Sherlock after review; Argus never installs it silently."
             return result
-        outcome = self.run_process([binary, "--version"], timeout=30)
-        if outcome.ok:
+        outcome = self.run_process([binary, "--version"], timeout=self.detect_timeout())
+        if outcome.timed_out and not outcome.cancelled:
+            result["message"] = (
+                "Sherlock CLI detected; version query timed out "
+                "(raise ARGUS_DETECT_TIMEOUT if this persists)."
+            )
+        elif outcome.ok:
             result["version"] = (outcome.stdout or outcome.stderr).strip().splitlines()[-1][:160]
         else:
             result["message"] = f"Sherlock failed to start (exit={outcome.exit_code})."
             result["stderr_tail"] = (outcome.stderr or "")[-500:]
             return result
         result["ready"] = True
-        result["message"] = "Sherlock CLI detected."
+        if "timed out" not in result["message"]:
+            result["message"] = "Sherlock CLI detected."
         return result
 
     def capabilities(self) -> Dict[str, Any]:

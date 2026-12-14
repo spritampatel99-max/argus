@@ -241,8 +241,16 @@ class HermesIntegration(BaseIntegration):
             return result
 
         argv_prefix, cwd = invocation
-        outcome = self.run_process([*argv_prefix, "-V"], timeout=30, cwd=cwd)
-        if outcome.ok:
+        outcome = self.run_process([*argv_prefix, "-V"], timeout=self.detect_timeout(), cwd=cwd)
+        if outcome.timed_out and not outcome.cancelled:
+            # The executable exists and started; a slow version query must not
+            # make a working installation look unavailable on a busy host.
+            result["ready"] = True
+            result["message"] = (
+                "SpiderFoot CLI detected; version query timed out "
+                "(raise ARGUS_DETECT_TIMEOUT if this persists)."
+            )
+        elif outcome.ok:
             text = (outcome.stdout or outcome.stderr).strip()
             result["version"] = text.splitlines()[-1][:160] if text else ""
             result["ready"] = True
@@ -262,7 +270,7 @@ class HermesIntegration(BaseIntegration):
         if script:
             dep = self.run_process(
                 [self.python(), "-c", "import cherrypy, netaddr, requests; print('deps-ok')"],
-                timeout=30,
+                timeout=self.detect_timeout(),
                 cwd=home,
             )
             result["dependencies"] = [

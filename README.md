@@ -36,6 +36,20 @@ python3 main.py agent 10.0.0.5 --yes
 
 The `--yes` flag means: *"I confirm this is my own lab and I have permission to test it."*
 
+### Use ARGUS from any Kali user account (no sudo, no downloads)
+
+```bash
+git clone https://github.com/spritampatel99-max/argus.git ~/Projects/argus
+cd ~/Projects/argus
+bash scripts/integrate-kali.sh          # preview
+bash scripts/integrate-kali.sh --yes    # add ~/.local/bin/argus + OpenCode assets
+argus doctor                            # detect-only health check
+```
+
+Full guide: [`docs/kali-integration.md`](docs/kali-integration.md). The
+integration reuses installed Python packages, refuses to install tools or
+models silently, and keeps all evidence on the host (never on the toolkit USB).
+
 ---
 
 ## Simple commands

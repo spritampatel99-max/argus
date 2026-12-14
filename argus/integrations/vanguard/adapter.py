@@ -109,8 +109,13 @@ class VanguardIntegration(BaseIntegration):
             result["action"] = "Install Strix after review; Argus never installs it silently."
             return result
 
-        outcome = self.run_process([binary, "--version"], timeout=30)
-        if outcome.ok:
+        outcome = self.run_process([binary, "--version"], timeout=self.detect_timeout())
+        if outcome.timed_out and not outcome.cancelled:
+            result["message"] = (
+                "Strix CLI detected; version query timed out "
+                "(raise ARGUS_DETECT_TIMEOUT if this persists)."
+            )
+        elif outcome.ok:
             text = (outcome.stdout or outcome.stderr).strip()
             result["version"] = text.splitlines()[0][:160] if text else ""
         else:
@@ -123,7 +128,7 @@ class VanguardIntegration(BaseIntegration):
             docker_path = shutil.which("docker")
             docker_ok = False
             if docker_path:
-                info = self.run_process(["docker", "info"], timeout=30)
+                info = self.run_process(["docker", "info"], timeout=self.detect_timeout())
                 docker_ok = info.ok
                 if not docker_ok:
                     result["docker"]["message"] = (

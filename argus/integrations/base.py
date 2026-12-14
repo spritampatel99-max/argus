@@ -196,6 +196,18 @@ class BaseIntegration(ABC):
             "checked_at": utcnow(),
         }
 
+    def detect_timeout(self, default: int = 90) -> int:
+        """Version checks are often slow on live Kali systems.
+
+        Operators can raise this with ARGUS_DETECT_TIMEOUT without changing
+        code. It is bounded so a hung tool cannot block the CLI forever.
+        """
+        try:
+            value = int(os.environ.get("ARGUS_DETECT_TIMEOUT") or default)
+        except (TypeError, ValueError):
+            return default
+        return max(10, min(value, 600))
+
     def prepare_task(self, task: TaskSpec) -> TaskSpec:
         caps = self.capabilities()
         operations = caps.get("operations", [])

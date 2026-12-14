@@ -125,8 +125,13 @@ class VigilIntegration(BaseIntegration):
             )
             result["action"] = "Install Nuclei after review; Argus never downloads it."
             return result
-        outcome = self.run_process([binary, "-version"], timeout=30)
-        if outcome.ok:
+        outcome = self.run_process([binary, "-version"], timeout=self.detect_timeout())
+        if outcome.timed_out and not outcome.cancelled:
+            result["message"] = (
+                "Nuclei CLI detected; version query timed out "
+                "(raise ARGUS_DETECT_TIMEOUT if this persists)."
+            )
+        elif outcome.ok:
             text = (outcome.stdout or outcome.stderr).strip()
             result["version"] = text.splitlines()[0][:160] if text else ""
         else:
@@ -134,7 +139,8 @@ class VigilIntegration(BaseIntegration):
             result["stderr_tail"] = (outcome.stderr or "")[-500:]
             return result
         result["ready"] = True
-        result["message"] = "Nuclei CLI detected."
+        if "timed out" not in result["message"]:
+            result["message"] = "Nuclei CLI detected."
         return result
 
     def capabilities(self) -> Dict[str, Any]:
