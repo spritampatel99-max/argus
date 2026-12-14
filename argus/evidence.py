@@ -9,11 +9,18 @@ from pathlib import Path
 from typing import List, Optional
 
 from .protocol import Result, Task
+from .core import usb_guard
 
 
 class EvidenceStore:
     def __init__(self, base_dir: Optional[Path] = None):
-        self.base_dir = Path(base_dir) if base_dir else Path(__file__).resolve().parent.parent / "evidence"
+        if base_dir is not None:
+            self.base_dir = Path(base_dir)
+            usb_guard.assert_host_write(self.base_dir)
+        else:
+            # Operational data always lives on the host, never on the toolkit USB.
+            self.base_dir = usb_guard.host_data_root() / "evidence"
+            usb_guard.assert_host_write(self.base_dir)
         self.screenshots_dir = self.base_dir / "screenshots"
         self.logs_dir = self.base_dir / "logs"
         self.tasks_dir = self.base_dir / "tasks"

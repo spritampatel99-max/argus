@@ -29,6 +29,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import usb_guard
 from .audit import AuditLog
 from .models import (
     Assessment,
@@ -65,8 +66,13 @@ def sha256_file(path: Path) -> str:
 
 class AssessmentStore:
     def __init__(self, base_dir: Optional[Path] = None):
-        repo_root = Path(__file__).resolve().parents[2]
-        self.base_dir = Path(base_dir) if base_dir else repo_root / "evidence"
+        if base_dir is not None:
+            self.base_dir = Path(base_dir)
+            usb_guard.assert_host_write(self.base_dir)
+        else:
+            # Operational data always lives on the host, never on the toolkit USB.
+            self.base_dir = usb_guard.host_data_root() / "evidence"
+            usb_guard.assert_host_write(self.base_dir)
         self.assessments_dir = self.base_dir / "assessments"
         self.assessments_dir.mkdir(parents=True, exist_ok=True)
 

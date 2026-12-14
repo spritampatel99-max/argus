@@ -1653,7 +1653,10 @@ class CancelProcessTests(unittest.TestCase):
 
 
 class UpgradeCliTests(unittest.TestCase):
-    def _run(self, *args: str):
+    def _run(self, *args: str, env=None):
+        merged = dict(os.environ)
+        if env:
+            merged.update(env)
         return subprocess.run(
             [sys.executable, str(REPO_ROOT / "main.py"), *args],
             cwd=str(REPO_ROOT),
@@ -1662,14 +1665,44 @@ class UpgradeCliTests(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=120,
+            env=merged,
         )
+
+    def _seed(self, data_dir: str) -> str:
+        """Create a real assessment in ``data_dir/evidence`` for CLI tests.
+
+        The CLI resolves its store through ``ARGUS_DATA_DIR`` so these tests do
+        not depend on whatever evidence happens to exist on the developer host.
+        """
+        store = AssessmentStore(Path(data_dir) / "evidence")
+        registry = IntegrationRegistry(
+            store=store, adapters={"ATHENA": FakeAthena(store=store)}
+        )
+        orchestrator = Orchestrator(
+            store=store, registry=registry, policies=load_policies()
+        )
+        assessment = orchestrator.run(
+            target=Target(TargetType.IP, "127.0.0.1"),
+            scope=scope_for("127.0.0.1"),
+            profile="custom",
+            specialists=["ATHENA"],
+        )
+        return assessment.assessment_id
 
     def test_report_sarif_and_html(self):
         with tempfile.TemporaryDirectory() as tmp:
+            assessment_id = self._seed(tmp)
             for fmt in ("sarif", "html"):
                 out = Path(tmp) / f"report.{fmt}"
                 proc = self._run(
-                    "assessment", "report", "latest", "--format", fmt, "--out", str(out)
+                    "assessment",
+                    "report",
+                    assessment_id,
+                    "--format",
+                    fmt,
+                    "--out",
+                    str(out),
+                    env={"ARGUS_DATA_DIR": tmp},
                 )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 text = out.read_text(encoding="utf-8")
@@ -1679,10 +1712,20 @@ class UpgradeCliTests(unittest.TestCase):
                     self.assertIn("<table", text)
 
     def test_audit_verify_cli(self):
-        proc = self._run("assessment", "audit", "latest", "--verify", "--json")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        payload = json.loads(proc.stdout)
-        self.assertTrue(payload["ok"])
+        with tempfile.TemporaryDirectory() as tmp:
+            assessment_id = self._seed(tmp)
+            proc = self._run(
+                "assessment",
+                "audit",
+                assessment_id,
+                "--verify",
+                "--json",
+                env={"ARGUS_DATA_DIR": tmp},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["assessment_id"], assessment_id)
 
     def test_triage_cli(self):
         # Exercise the real CLI handler against a temp store (the repo's

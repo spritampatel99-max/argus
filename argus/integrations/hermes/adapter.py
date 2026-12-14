@@ -140,6 +140,45 @@ class HermesIntegration(BaseIntegration):
         script = home / str(self.config.get("sf_script", "sf.py") or "sf.py")
         return script if script.is_file() else None
 
+    def cli(self) -> Optional[str]:
+        """Locate a ``spiderfoot`` wrapper/binary (distro package, pipx, PATH)."""
+        configured = str(
+            self.config.get("binary") or os.environ.get("ARGUS_SPIDERFOOT_BIN", "")
+        ).strip()
+        if configured:
+            found = self.which(configured)
+            if found:
+                return found
+        return self.which("spiderfoot")
+
+    def invocation(self) -> Optional[tuple[List[str], Optional[Path]]]:
+        """Return ``(argv-prefix, cwd)`` for the best available interface.
+
+        An explicitly configured SpiderFoot home always wins: we only fall back
+        to the packaged ``spiderfoot`` wrapper when no home is configured. This
+        keeps a misconfigured home honest instead of silently running a
+        different SpiderFoot installation.
+        """
+        home = self.home()
+        script = self.sf_script()
+        if home:
+            if script:
+                python = self.python()
+                if self.which(python):
+                    return [python, str(script)], home
+            configured = str(
+                self.config.get("binary") or os.environ.get("ARGUS_SPIDERFOOT_BIN", "")
+            ).strip()
+            if configured:
+                found = self.which(configured)
+                if found:
+                    return [found], home
+            return None
+        cli = self.cli()
+        if cli:
+            return [cli], None
+        return None
+
     def python(self) -> str:
         configured = str(self.config.get("python") or os.environ.get("ARGUS_SPIDERFOOT_PYTHON", "")).strip()
         if configured:
@@ -160,66 +199,84 @@ class HermesIntegration(BaseIntegration):
     def detect(self) -> Dict[str, Any]:
         home = self.home()
         script = self.sf_script()
+        cli = self.cli()
         python = self.python()
         python_path = self.which(python)
         result: Dict[str, Any] = {
             "name": self.name,
-            "installed": bool(script),
+            "installed": bool(script or cli),
             "ready": False,
             "type": "OSINT",
             "version": "",
-            "path": str(script) if script else "",
+            "path": str(script) if script else (cli or ""),
             "home": str(home) if home else "",
             "python": python_path or python,
+            "cli": cli or "",
             "dependencies": [],
             "message": "",
             "upstream": self.upstream,
             "license": self.license,
         }
-        if not home:
-            result["message"] = (
-                "SpiderFoot home not configured. Clone SpiderFoot and set "
-                "ARGUS_SPIDERFOOT_HOME (or integrations.hermes.home)."
-            )
-            result["action"] = "Install SpiderFoot and configure its path; Argus never installs it silently."
-            return result
-        if not script:
-            result["message"] = f"sf.py not found under {home}"
-            result["action"] = "Point integrations.hermes.home at a SpiderFoot clone."
-            return result
-        if not python_path:
-            result["message"] = f"SpiderFoot Python interpreter not found: {python}"
-            result["action"] = "Create the SpiderFoot virtualenv or set integrations.hermes.python."
+        invocation = self.invocation()
+        if invocation is None:
+            if home and not script:
+                result["message"] = f"sf.py not found under {home}"
+                result["action"] = "Point integrations.hermes.home at a SpiderFoot clone or clear it to use the system spiderfoot CLI."
+            elif home and script and not python_path:
+                result["message"] = f"SpiderFoot Python interpreter not found: {python}"
+                result["action"] = "Create the SpiderFoot virtualenv or set integrations.hermes.python."
+            elif not home and not cli:
+                result["message"] = (
+                    "SpiderFoot not found. Install SpiderFoot or set "
+                    "ARGUS_SPIDERFOOT_HOME (or integrations.hermes.home)."
+                )
+                result["action"] = (
+                    "Install SpiderFoot on the host and point ARGUS at it; Argus never installs it silently."
+                )
+            else:
+                result["message"] = (
+                    "SpiderFoot sf.py is present but no usable Python interpreter was found."
+                )
+                result["action"] = "Set integrations.hermes.python to a working interpreter."
             return result
 
-        outcome = self.run_process([python, str(script), "-V"], timeout=30, cwd=home)
+        argv_prefix, cwd = invocation
+        outcome = self.run_process([*argv_prefix, "-V"], timeout=30, cwd=cwd)
         if outcome.ok:
-            result["version"] = (outcome.stdout or outcome.stderr).strip().splitlines()[-1][:160]
+            text = (outcome.stdout or outcome.stderr).strip()
+            result["version"] = text.splitlines()[-1][:160] if text else ""
+            result["ready"] = True
+            result["message"] = "SpiderFoot CLI detected and runnable."
         else:
             result["message"] = (
                 "SpiderFoot could not start. Its Python dependencies may be missing "
                 f"(exit={outcome.exit_code})."
             )
-            result["action"] = f"Install SpiderFoot requirements with {python} -m pip install -r requirements.txt (ask first)."
+            result["action"] = (
+                f"Install SpiderFoot requirements with {python} -m pip install -r "
+                "requirements.txt (ask first)."
+            )
             result["stderr_tail"] = (outcome.stderr or "")[-500:]
             return result
 
-        dep = self.run_process(
-            [python, "-c", "import cherrypy, netaddr, requests; print('deps-ok')"],
-            timeout=30,
-            cwd=home,
-        )
-        result["dependencies"] = [
-            {"name": "cherrypy", "ok": dep.ok},
-            {"name": "netaddr", "ok": dep.ok},
-            {"name": "requests", "ok": dep.ok},
-        ]
-        if not dep.ok:
-            result["message"] = "SpiderFoot Python dependencies are incomplete."
-            result["action"] = "Install SpiderFoot's requirements in its virtualenv after review."
-            return result
-        result["ready"] = True
-        result["message"] = "SpiderFoot CLI detected and importable."
+        if script:
+            dep = self.run_process(
+                [self.python(), "-c", "import cherrypy, netaddr, requests; print('deps-ok')"],
+                timeout=30,
+                cwd=home,
+            )
+            result["dependencies"] = [
+                {"name": "cherrypy", "ok": dep.ok},
+                {"name": "netaddr", "ok": dep.ok},
+                {"name": "requests", "ok": dep.ok},
+            ]
+            if not dep.ok:
+                result["ready"] = False
+                result["message"] = "SpiderFoot Python dependencies are incomplete."
+                result["action"] = "Install SpiderFoot's requirements in its virtualenv after review."
+                return result
+        else:
+            result["dependencies"] = [{"name": "spiderfoot-cli", "ok": True}]
         return result
 
     def capabilities(self) -> Dict[str, Any]:
@@ -257,8 +314,8 @@ class HermesIntegration(BaseIntegration):
         overlap = set(passive or []) & set(active or [])
         if overlap:
             warnings.append(f"modules listed as both passive and active: {sorted(overlap)}")
-        if not self.home():
-            warnings.append("ARGUS_SPIDERFOOT_HOME is not configured")
+        if not self.home() and not self.cli():
+            warnings.append("ARGUS_SPIDERFOOT_HOME is not configured and no spiderfoot CLI was found")
         return {"valid": not errors, "errors": errors, "warnings": warnings}
 
     def allowed_modules(self) -> set:
@@ -285,13 +342,13 @@ class HermesIntegration(BaseIntegration):
         return default
 
     def _run_scan(self, task: TaskSpec) -> IntegrationResult:
-        script = self.sf_script()
-        home = self.home()
-        if not script or not home:
+        invocation = self.invocation()
+        if invocation is None:
             raise IntegrationNotAvailable(
-                "HERMES is not configured. Set ARGUS_SPIDERFOOT_HOME to a SpiderFoot clone."
+                "HERMES is not configured. Install SpiderFoot or set ARGUS_SPIDERFOOT_HOME "
+                "to a SpiderFoot clone."
             )
-        python = self.python()
+        argv_prefix, cwd = invocation
         modules = self._modules_for(task.operation, task.settings)
         if not modules:
             raise IntegrationNotAvailable("HERMES has no modules configured for this operation")
@@ -311,8 +368,7 @@ class HermesIntegration(BaseIntegration):
                 "(expected all, footprint, investigate or passive)"
             )
         argv = [
-            python,
-            str(script),
+            *argv_prefix,
             "-s",
             task.target.value,
             "-m",
@@ -326,7 +382,7 @@ class HermesIntegration(BaseIntegration):
         if scan_profile:
             argv.extend(["-u", scan_profile])
         self.prepare_task(task)
-        outcome = self.run_process(argv, timeout=timeout, cwd=home, execution_id=task.task_id)
+        outcome = self.run_process(argv, timeout=timeout, cwd=cwd, execution_id=task.task_id)
         raw_stdout = RawArtifact(
             name=f"hermes_{task.operation}_stdout",
             content=outcome.stdout or "",

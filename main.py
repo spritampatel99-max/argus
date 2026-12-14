@@ -17,6 +17,8 @@ from argus.browser import BrowserSession
 from argus.desktop_browser import DesktopBrowser
 from argus.evidence import EvidenceStore
 from argus.gui_agent import GuiAgent
+from argus.core.cli_health import add_parsers as add_health_parsers
+from argus.core.cli_health import dispatch as dispatch_health_command
 from argus.integrations.cli import add_parsers as add_integration_parsers
 from argus.integrations.cli import dispatch as dispatch_integration_command
 from argus.http_client import HttpSession
@@ -167,7 +169,7 @@ def cmd_payload(platform: str, lhost: str, lport: int, yes: bool = False) -> int
         print("  template platforms: " + ", ".join(sorted(payload_lib.TEMPLATES)))
         print("  msfvenom platforms: " + ", ".join(sorted(PAYLOAD_PRESETS)))
         return 2
-    store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
+    store = EvidenceStore()
     out_dir = store.base_dir / "payloads"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -490,7 +492,7 @@ def cmd_agent(target: str, max_steps: int | None = None, yes: bool = False,
               agent: str | None = None, packs: str | None = None,
               skill_tags: str | None = None, lhost: str | None = None,
               lport: int = 4444, shell_skills: str | None = None) -> int:
-    store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
+    store = EvidenceStore()
     memory = Memory(store.base_dir / "memory.db")
     registry, browser, desktop = build_registry(store, approved=yes)
 
@@ -642,7 +644,7 @@ def cmd_agent(target: str, max_steps: int | None = None, yes: bool = False,
 
 
 def cmd_memory() -> int:
-    store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
+    store = EvidenceStore()
     memory = Memory(store.base_dir / "memory.db")
     runs = memory.recent_runs()
     print("Recent runs:")
@@ -793,13 +795,17 @@ def main():
     sub.add_parser("hud", help="Launch the always-on-top desktop HUD (tkinter)")
 
     add_integration_parsers(sub)
+    add_health_parsers(sub)
 
     args = parser.parse_args()
+
+    if args.cmd in {"platform", "toolkit", "providers", "doctor"}:
+        return dispatch_health_command(args)
 
     if args.cmd in {"integrations", "specialists", "assessment"}:
         return dispatch_integration_command(args)
 
-    store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
+    store = EvidenceStore()
     gui = GuiAgent(store)
 
     if args.cmd == "status":
@@ -836,7 +842,7 @@ def main():
         return cmd_memory()
 
     if args.cmd == "lessons":
-        store = EvidenceStore(Path(__file__).resolve().parent / "evidence")
+        store = EvidenceStore()
         memory = Memory(store.base_dir / "memory.db")
         rows = memory.lessons()
         print("Self-healing lessons:")
