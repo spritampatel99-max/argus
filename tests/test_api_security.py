@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from contextlib import contextmanager
 import unittest
 from pathlib import Path
 
@@ -19,12 +20,22 @@ from argus.registry import ToolRegistry
 from argus.skills.api_security import ApiDocsSkill, PromptInjectionSkill, SecurityHeadersSkill
 
 
-def make_ctx(tmp: str, approved: bool = True) -> Context:
+@contextmanager
+def make_ctx(tmp: str, approved: bool = True):
+    """Yield a Context; close its SQLite Memory on exit.
+
+    Windows cannot delete an open .db file, so TemporaryDirectory cleanup
+    raised PermissionError (WinError 32) when Memory stayed open.
+    """
     store = EvidenceStore(Path(tmp))
-    ctx = Context(goal="test", target="127.0.0.1", memory=Memory(Path(tmp) / "m.db"),
+    memory = Memory(Path(tmp) / "m.db")
+    ctx = Context(goal="test", target="127.0.0.1", memory=memory,
                   store=store, registry=ToolRegistry(approved=approved), approved=approved)
     ctx.set_fact("base_url", "http://127.0.0.1:9")
-    return ctx
+    try:
+        yield ctx
+    finally:
+        memory.close()
 
 
 def ok(text: str, url: str = "http://127.0.0.1:9/", headers=None, status: str = "success") -> Result:
@@ -34,8 +45,7 @@ def ok(text: str, url: str = "http://127.0.0.1:9/", headers=None, status: str = 
 
 class SecurityHeadersTests(unittest.TestCase):
     def test_missing_headers_candidate(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = make_ctx(tmp)
+        with tempfile.TemporaryDirectory() as tmp, make_ctx(tmp) as ctx:
             s = SecurityHeadersSkill()
             self.assertIsNotNone(s.propose(ctx))
             s.observe(ctx, ok("<html></html>", headers={"Server": "x"}))
@@ -44,8 +54,7 @@ class SecurityHeadersTests(unittest.TestCase):
             self.assertIn("Content-Security-Policy", ctx.validator.candidates[0].evidence)
 
     def test_complete_headers_no_candidate(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = make_ctx(tmp)
+        with tempfile.TemporaryDirectory() as tmp, make_ctx(tmp) as ctx:
             s = SecurityHeadersSkill()
             s.propose(ctx)
             s.observe(ctx, ok("x", url="https://127.0.0.1/", headers={
@@ -58,8 +67,7 @@ class SecurityHeadersTests(unittest.TestCase):
 
 class ApiDocsTests(unittest.TestCase):
     def test_openapi_exposed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = make_ctx(tmp)
+        with tempfile.TemporaryDirectory() as tmp, make_ctx(tmp) as ctx:
             s = ApiDocsSkill()
             s.propose(ctx)
             body = json.dumps({"openapi": "3.0.0", "paths": {"/users": {}, "/items": {}}})
@@ -68,8 +76,7 @@ class ApiDocsTests(unittest.TestCase):
             self.assertTrue(any("OpenAPI" in c.title for c in ctx.validator.candidates))
 
     def test_graphql_introspection(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = make_ctx(tmp)
+        with tempfile.TemporaryDirectory() as tmp, make_ctx(tmp) as ctx:
             s = ApiDocsSkill()
             s.propose(ctx)
             s.observe(ctx, ok('{"data":{"__schema":{"queryType":{"name":"Q"}}}}',
@@ -77,8 +84,7 @@ class ApiDocsTests(unittest.TestCase):
             self.assertTrue(ctx.fact("graphql_introspection"))
 
     def test_404s_are_quiet(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = make_ctx(tmp)
+        with tempfile.TemporaryDirectory() as tmp, make_ctx(tmp) as ctx:
             s = ApiDocsSkill()
             s.propose(ctx)
             s.observe(ctx, ok("not found", status="failed"))
@@ -87,14 +93,12 @@ class ApiDocsTests(unittest.TestCase):
 
 class PromptInjectionTests(unittest.TestCase):
     def test_requires_opt_in(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = make_ctx(tmp, approved=False)
+        with tempfile.TemporaryDirectory() as tmp, make_ctx(tmp, approved=False) as ctx:
             ctx.set_fact("llm_chat_endpoint", "http://127.0.0.1:9/v1/chat/completions")
             self.assertIsNone(PromptInjectionSkill().propose(ctx))
 
     def test_canary_signal_is_l1_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = make_ctx(tmp)
+        with tempfile.TemporaryDirectory() as tmp, make_ctx(tmp) as ctx:
             ctx.set_fact("llm_chat_endpoint", "http://127.0.0.1:9/v1/chat/completions")
             s = PromptInjectionSkill()
             self.assertIsNotNone(s.propose(ctx))
@@ -115,8 +119,7 @@ class PlannerHardeningTests(unittest.TestCase):
             max_steps = 1
             def propose(self, ctx):
                 return {"tool": "nope", "target": ctx.target, "params": {}}
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = make_ctx(tmp)
+        with tempfile.TemporaryDirectory() as tmp, make_ctx(tmp) as ctx:
             out = Planner(ctx, [Boom(), Good()], max_steps=10).run()
             self.assertEqual(out["status"], "completed")
 
@@ -126,8 +129,7 @@ class PlannerHardeningTests(unittest.TestCase):
             max_steps = 3
             def propose(self, ctx):
                 return {"params": {}}  # no tool
-        with tempfile.TemporaryDirectory() as tmp:
-            ctx = make_ctx(tmp)
+        with tempfile.TemporaryDirectory() as tmp, make_ctx(tmp) as ctx:
             out = Planner(ctx, [Bad()], max_steps=10).run()
             self.assertEqual(out["steps"], 0)
 
