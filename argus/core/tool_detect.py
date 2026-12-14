@@ -6,12 +6,10 @@ rules from the toolkit profile when present, otherwise uses built-in defaults.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
