@@ -1,7 +1,7 @@
 # 🛡️ Argus — the security tester that thinks before it clicks
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests: 164 passing](https://img.shields.io/badge/Tests-168%20passing-brightgreen.svg)](#)
+[![Tests: 168 passing](https://img.shields.io/badge/Tests-168%20passing-brightgreen.svg)](#)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-yellow.svg)](#)
 [![5 specialist agents](https://img.shields.io/badge/Specialists-5%20agents-orange.svg)](#the-five-specialists)
 
