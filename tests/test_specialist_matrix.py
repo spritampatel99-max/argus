@@ -8,7 +8,6 @@ execution probe with a fake process runner. No target traffic is generated.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import tempfile
 import time
