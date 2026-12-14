@@ -1,169 +1,129 @@
-# Argus — Simple Security Testing Toolkit
+# 🛡️ Argus — the security tester that thinks before it clicks
 
-Argus helps you test the security of computers and websites **that you own or have permission to test**. It runs security tools, checks websites for common problems, saves notes, and creates reports — all in one place.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Tests: 164 passing](https://img.shields.io/badge/Tests-168%20passing-brightgreen.svg)](#)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-yellow.svg)](#)
+[![5 specialist agents](https://img.shields.io/badge/Specialists-5%20agents-orange.svg)](#the-five-specialists)
 
-> ⚠️ Only use Argus on systems you own or have written permission to test.
+> **Point Argus at a lab you own. It scans, probes, learns from failures,
+> remembers past engagements — and hands you a report you can actually trust.**
+> Every finding is labelled *candidate* until it's reproduced. No hype, no
+> invented vulnerabilities.
 
----
+> ⚠️ **Authorized use only.** Test only systems you own or have written
+> permission to test. Argus enforces scope and approvals before it acts.
 
-## What Argus does (in plain English)
+## ✨ Why Argus?
 
-- **Scan** a computer to find open doors (ports)
-- **Check websites** for common problems like weak logins or unsafe file uploads
-- **Try safe attacks** to see if a website or computer can be tricked
-- **Find hidden flags** (secret text used in practice labs)
-- **Save everything** so you can review what you found
+| | |
+|---|---|
+| 🎯 **Guard-railed** | Scope, authorization window and per-action approvals checked *before* anything runs. Out-of-scope = refused, with the reason on record. |
+| 🧠 **Remembers** | Every run, lesson and validated solve is stored locally and reused next time. |
+| 🔁 **Self-healing** | A failed step is diagnosed, remedied (e.g. switch `http→https`, install an allow-listed tool on approved runs) and retried once. |
+| 📋 **Evidence-first** | Hash-chained audit log, SHA-256 evidence records, Markdown / HTML / JSON / SARIF reports. |
+| 🤖 **Any LLM — or none** | Deterministic core runs fully offline. Add any LLM brain you like (below). |
 
----
+## 🚀 Quick start (2 minutes)
 
-## Quick start
-
-### 1. Install
 ```bash
-bash scripts/install.sh --yes
+git clone https://github.com/spritampatel99-max/argus.git
+cd argus
+pip install -r requirements.txt        # or: bash scripts/install.sh --yes
+python3 main.py doctor                 # health check: platform, tools, providers
 ```
 
-### 2. Check that tools are ready
+Run your first test against **your own lab** (e.g. a local VM):
+
 ```bash
-python3 main.py status
+python3 main.py agent 127.0.0.1 --yes          # --yes = "this is my lab, approved"
+# or a ready-made plan:
+python3 main.py agent 127.0.0.1 --yes --agent web
 ```
 
-### 3. Run a test on your lab machine
-Replace `10.0.0.5` with your lab's IP address:
+That's it. Results land in `evidence/` on your machine — never uploaded anywhere.
+
+## 🤖 Use Argus with *your* LLM / coding agent
+
+Argus works three ways. Pick one:
+
+### Path A — No LLM at all (works offline, zero cost)
+The built-in skills (recon, web probes, auth, privesc, AD, cloud…) run
+deterministically. `python3 main.py agent <target> --yes` just works.
+
+### Path B — Bring your own LLM brain (any provider)
+Argus's brain speaks the **OpenAI-compatible** chat API, so any compatible
+endpoint plugs in — local Ollama/LM Studio, OpenRouter, Groq, DeepSeek, OpenAI…
+
 ```bash
-python3 main.py agent 10.0.0.5 --yes
+export ARGUS_LLM_BASE_URL="http://localhost:11434/v1"   # your endpoint
+export ARGUS_LLM_MODEL="qwen2.5:14b"                     # your model
+export ARGUS_LLM_API_KEY="…"                             # only if your endpoint needs one
+python3 main.py agent 127.0.0.1 --yes
+python3 main.py providers --json                         # check what's reachable
 ```
 
-The `--yes` flag means: *"I confirm this is my own lab and I have permission to test it."*
+**Keys stay in your shell env — never commit them, never paste them into issues.**
 
-### Use ARGUS from any Kali user account (no sudo, no downloads)
+### Path C — Drive Argus from your coding agent
+Open this repo in **Claude Code, Codex, Gemini CLI, OpenCode, Cursor…** and
+paste this prompt — it follows Argus's scope/approval rules (see `AGENTS.md`):
 
-```bash
-git clone https://github.com/spritampatel99-max/argus.git ~/Projects/argus
-cd ~/Projects/argus
-bash scripts/integrate-kali.sh          # preview
-bash scripts/integrate-kali.sh --yes    # add ~/.local/bin/argus + OpenCode assets
-argus doctor                            # detect-only health check
+```text
+You are working in the Argus repo. Run `python3 main.py doctor` first.
+I want an authorized assessment of <MY LAB TARGET>. Before running anything,
+confirm scope and authorization with me, use profile `methodology` unless I
+approve active testing, and summarize findings by severity — labelling
+unverified results clearly.
 ```
 
-Full guide: [`docs/kali-integration.md`](docs/kali-integration.md). The
-integration reuses installed Python packages, refuses to install tools or
-models silently, and keeps all evidence on the host (never on the toolkit USB).
+- **OpenCode users:** the bundled skill + commands install in one step —
+  `bash scripts/integrate-kali.sh --yes` (also adds `argus` to your PATH).
+- **Claude Code / Codex / Gemini / others:** just open the folder and paste
+  the prompt above. Argus checks scope itself, whichever model drives it.
 
----
+## 🧭 The five specialists
 
-## Simple commands
+Argus coordinates five specialist tools; missing ones show as *blocked* with a
+clear message — never a crash, never silently simulated.
 
-| What you want to do | Command |
-|---------------------|---------|
-| See available tools | `python3 main.py status` |
-| Run a full test | `python3 main.py agent <IP> --yes` |
-| See past results | `python3 main.py memory` |
-| See learned fixes | `python3 main.py lessons` |
-
----
-
-## Ready-made test plans (agent profiles)
-
-Instead of picking tools one by one, you can choose a ready-made plan:
+| Agent | Job |
+|---|---|
+| **ATHENA** | Methodology, triage & reporting guidance |
+| **HERMES** | OSINT / attack-surface intel (SpiderFoot) |
+| **ECHO** | Username & public-profile lookup (Sherlock) |
+| **VIGIL** | Template vulnerability scanning (Nuclei) |
+| **VANGUARD** | AI-assisted app assessment & validation (Strix) |
 
 ```bash
-python3 main.py agent <IP> --yes --agent web        # test a website
-python3 main.py agent <IP> --yes --agent recon      # scan a computer
-python3 main.py agent <IP> --yes --agent full       # try everything
-```
-
-Available plans: `recon`, `web`, `api`, `ad`, `creds`, `privesc`, `cloud`, `wireless`, `blue`, `network`, `payload`, `shell`, `owasp`, `full`.
-
----
-
-## Shell skills (simple bash scripts)
-
-These are small scripts you can add to any test:
-
-| Skill | What it checks |
-|-------|----------------|
-| `recon` | Open doors (ports), website names, folders |
-| `web_probes` | Website tricks like fake logins or hidden files |
-| `privesc` | Ways to get higher access on a computer |
-| `flag_hunter` | Hidden secret text (flags) |
-| `upload_rce` | Unsafe file uploads on websites |
-| `ssh_privesc` | Access over SSH |
-| `polyglot` | Tools written in C, Go, Rust, and more |
-
-Example:
-```bash
-python3 main.py agent <IP> --yes --shell-skills recon,web_probes,flag_hunter
-```
-
----
-
-## Specialist integrations (ATHENA, HERMES, ECHO, VIGIL, VANGUARD)
-
-Argus can coordinate five external security tools. Argus does **not** install or
-download them. Check what is present, then run an assessment with a written
-authorization reference and an explicit allow-list:
-
-```bash
-python main.py integrations list --detect
-python main.py assessment run 127.0.0.1 --profile methodology \
+python3 main.py integrations list --detect
+python3 main.py assessment run 127.0.0.1 --profile web \
   --authorization LAB-2026-001 --allow 127.0.0.1
-python main.py assessment report latest --format markdown --out report.md
-python main.py assessment triage latest <finding_id> --status confirmed --note "reproduced"
-python main.py assessment compare <old_id> <new_id>
+python3 main.py assessment report latest --format html --out report.html
 ```
 
-Reports also export as styled HTML (`--format html`) and SARIF
-(`--format sarif`) for CI/code-scanning. Install as a package with
-`pip install -e ".[dev]"` (provides the `argus` command), or run
-`python main.py ...` straight from the repo root.
+## ⌨️ Cheat sheet
 
-| Name | Tool | What it adds |
-|------|------|--------------|
-| ATHENA | Claude-BugHunter | Methodology, triage and reporting checklists |
-| HERMES | SpiderFoot | OSINT and attack-surface intelligence |
-| ECHO | Sherlock | Username / public-profile discovery |
-| VIGIL | Nuclei | Template-based vulnerability and exposure checks |
-| VANGUARD | Strix | AI-assisted application assessment (Docker + LLM) |
+| I want to… | Command |
+|---|---|
+| Check everything's healthy | `python3 main.py doctor` |
+| Run a full test | `python3 main.py agent <target> --yes` |
+| See what's tested / learned | `python3 main.py memory` · `python3 main.py lessons` |
+| List skill packs & agent plans | `python3 main.py skills` · `python3 main.py agents` |
+| Compare two assessments | `python3 main.py assessment compare <old> <new>` |
+| Run the test suite | `python3 -m unittest discover -s tests -q` |
 
-Active steps stay blocked until you add `--approve active`; destructive steps
-need `--approve destructive`. Missing tools appear as blocked tasks with a clear
-message instead of crashing the run.
+## 🔒 Safety, in one breath
 
-- Full guide: `docs/INTEGRATIONS.md`
-- Architecture: `docs/ARCHITECTURE.md`
-- Licensing and attribution: `docs/LICENSING.md`
-- Writing an adapter: `docs/ADAPTERS.md` · Contributing: `CONTRIBUTING.md`
+Own-or-authorized targets only · scope allow-list enforced before execution ·
+risky actions need approval · secrets redacted from logs/reports · Argus
+never installs tools or downloads models on its own · all data stays local.
 
----
+## 📚 Go deeper
 
-## Safety rules
+- **Technical README** — architecture, safety model, skill system, testing, contributing: [`README_TECHNICAL.md`](README_TECHNICAL.md)
+- [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`SECURITY.md`](SECURITY.md) · [`STATUS.md`](STATUS.md)
 
-1. **Only test systems you own or have permission to test.**
-2. **Risky actions need your approval.** Argus will ask before doing something that could change or break something.
-3. **No secrets are saved in this project.** Keys and passwords stay on your computer only.
-4. **Your test data stays private.** Logs, screenshots, and notes are saved on your machine, not uploaded anywhere.
+## 📄 License
 
----
-
-## Where your data stays
-
-| What | Where |
-|------|-------|
-| Logs and screenshots | Your computer only (`evidence/` folder) |
-| Your target list | Your computer only (`scope.json`) |
-| Notes and archives | Your computer only |
-
----
-
-## Learn more
-
-- `GITHUB_RESEARCH.md` — ideas for adding more tools later
-- `SECURITY.md` — full safety rules
-- `argus/` — the code (if you want to look under the hood)
-
----
-
-## License
-
-Released under the [MIT License](LICENSE).
+MIT — see [`LICENSE`](LICENSE). Scrapers, templates and third-party tools keep
+their own licenses, credited in [`docs/LICENSING.md`](docs/LICENSING.md).
