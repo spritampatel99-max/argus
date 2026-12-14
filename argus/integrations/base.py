@@ -563,8 +563,14 @@ class BaseIntegration(ABC):
         # Kill the process GROUP, not just the direct child (grandchildren
         # such as nmap helpers / strix subprocesses must not survive).
         try:
-            if os.name != "nt" and hasattr(os, "killpg") and hasattr(os, "getpgid"):
-                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            # getattr (not os.getpgid / signal.SIGKILL directly): those attrs
+            # don't exist on Windows, which mypy flags when run there even
+            # though the os.name guard makes this branch unreachable.
+            _getpgid = getattr(os, "getpgid", None)
+            _killpg = getattr(os, "killpg", None)
+            _sigkill = getattr(signal, "SIGKILL", None)
+            if os.name != "nt" and _getpgid is not None and _killpg is not None and _sigkill is not None:
+                _killpg(_getpgid(process.pid), _sigkill)
             else:
                 process.kill()
         except (OSError, ProcessLookupError):
