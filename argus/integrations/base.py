@@ -121,8 +121,13 @@ def _kill_and_collect(process: subprocess.Popen) -> tuple[str, str]:
     forever, so the wait is bounded and the pipes are closed on failure.
     """
     try:
-        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-    except (OSError, AttributeError):  # pragma: no cover - platform specific
+        getpgid = getattr(os, "getpgid", None)
+        killpg = getattr(os, "killpg", None)
+        if getpgid is not None and killpg is not None:
+            killpg(getpgid(process.pid), getattr(signal, "SIGKILL", signal.SIGTERM))
+        else:
+            process.kill()
+    except OSError:  # pragma: no cover - platform specific
         try:
             process.kill()
         except OSError:
