@@ -371,7 +371,7 @@ def build_registry(store: EvidenceStore, approved: bool):
             evidence_files=[str(log)],
         )
 
-    reg("install_tool", "cli", "Install a missing tool with apt (approval).", install_tool, needs_target=False)
+    reg("install_tool", "cli", "Install a missing tool with apt (approval).", install_tool, needs_target=False, approval=True)
 
     def pack_exec(target, params):
         argv = params.get("argv") or []

@@ -35,6 +35,7 @@ DESTRUCTIVE_ACTIONS = {
     "desktop_open_app",
     "desktop_click",
     "desktop_type",
+    "install_tool",
 }
 
 DEFAULT_SCOPE_FILE = Path(__file__).resolve().parent.parent / "scope.json"
