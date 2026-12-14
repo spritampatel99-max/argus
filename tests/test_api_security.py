@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from argus.core.audit import AuditLog, verify_records
+from argus.core.audit import AuditLog
 from argus.core.providers import _MAX_BODY, _get_json
 from argus.core.report import _md, build_html
 from argus.core.store import AssessmentStore
