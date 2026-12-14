@@ -74,22 +74,32 @@ class LadderBase(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.store = AssessmentStore(self.root / "store")
         self.config = load_integrations().get("integrations") or {}
+        # Hermetic SpiderFoot home so HERMES never depends on a host install.
+        self.sf_home = self.root / "spiderfoot"
+        self.sf_home.mkdir()
+        (self.sf_home / "sf.py").write_text("# stub\n", encoding="utf-8")
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def adapter(self, cls, name, runner=None, **extra):
         config = dict(self.config.get(name.lower()) or {})
+        # CI hosts have none of the upstream tools; use the running Python as
+        # the executable and a stub SpiderFoot home so tests stay hermetic.
+        if name in {"ECHO", "VIGIL"} and "binary" not in extra:
+            config["binary"] = sys.executable
+        if name == "HERMES":
+            if "home" not in extra:
+                config["home"] = str(self.sf_home)
+            if "python" not in extra:
+                config["python"] = sys.executable
         config.update(extra)
         return cls(config, store=self.store, runner=runner)
 
-    def orchestrator(self, specialists=None, settings=None, approvals=None):
-        registry = IntegrationRegistry(
-            store=self.store, adapters=specialists or None, runner=None
+    def orchestrator(self):
+        return Orchestrator(
+            store=self.store, registry=IntegrationRegistry(store=self.store)
         )
-        if specialists:
-            registry = IntegrationRegistry(store=self.store, adapters=specialists)
-        return Orchestrator(store=self.store, registry=registry)
 
     def assert_ran(self, assessment_id, tasks):
         """The assessment really executed `tasks` specialists."""
@@ -343,17 +353,20 @@ class Round3Orchestrated(LadderBase):
             (run / "vulnerabilities.json").write_text(json.dumps([report]), encoding="utf-8")
             return ProcessOutcome(argv=argv, exit_code=0, stdout="", stderr="")
 
-        adapters = {}
-        for name, cls, runner, extra in (
-            ("ATHENA", AthenaIntegration, None, {}),
-            ("HERMES", HermesIntegration, hermes, {}),
-            ("ECHO", EchoIntegration, echo, {}),
-            ("VIGIL", VigilIntegration, vigil, {}),
-            ("VANGUARD", VanguardIntegration, vanguard, {"binary": sys.executable, "require_docker": False, "require_llm_env": False}),
-        ):
-            config = dict(self.config.get(name.lower()) or {})
-            config.update(extra)
-            adapters[name] = cls(config, store=self.store, runner=runner)
+        adapters = {
+            "ATHENA": self.adapter(AthenaIntegration, "ATHENA"),
+            "HERMES": self.adapter(HermesIntegration, "HERMES", hermes),
+            "ECHO": self.adapter(EchoIntegration, "ECHO", echo),
+            "VIGIL": self.adapter(VigilIntegration, "VIGIL", vigil),
+            "VANGUARD": self.adapter(
+                VanguardIntegration,
+                "VANGUARD",
+                vanguard,
+                binary=sys.executable,
+                require_docker=False,
+                require_llm_env=False,
+            ),
+        }
         adapters["VANGUARD"].detect = lambda: {"name": "VANGUARD", "ready": True, "message": "stubbed"}
 
         orch = Orchestrator(store=self.store, registry=IntegrationRegistry(store=self.store, adapters=adapters))
