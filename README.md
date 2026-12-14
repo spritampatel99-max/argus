@@ -64,22 +64,45 @@ python3 main.py providers --json                         # check what's reachabl
 
 **Keys stay in your shell env — never commit them, never paste them into issues.**
 
-### Path C — Drive Argus from your coding agent
-Open this repo in **Claude Code, Codex, Gemini CLI, OpenCode, Cursor…** and
-paste this prompt — it follows Argus's scope/approval rules (see `AGENTS.md`):
+### Path C — Drive Argus from your coding agent (Claude Code, Codex, Gemini, OpenCode…)
 
-```text
-You are working in the Argus repo. Run `python3 main.py doctor` first.
-I want an authorized assessment of <MY LAB TARGET>. Before running anything,
-confirm scope and authorization with me, use profile `methodology` unless I
-approve active testing, and summarize findings by severity — labelling
-unverified results clearly.
+**1. Clone, then open the folder in your agent:**
+
+```bash
+git clone https://github.com/spritampatel99-max/argus.git
+cd argus
+pip install -r requirements.txt
 ```
 
-- **OpenCode users:** the bundled skill + commands install in one step —
-  `bash scripts/integrate-kali.sh --yes` (also adds `argus` to your PATH).
-- **Claude Code / Codex / Gemini / others:** just open the folder and paste
-  the prompt above. Argus checks scope itself, whichever model drives it.
+| Your agent | Start it in this folder | How it learns Argus's rules |
+|---|---|---|
+| **Claude Code** | `claude` | Reads `CLAUDE.md` automatically |
+| **OpenAI Codex** | `codex` | Reads `AGENTS.md` automatically |
+| **Gemini CLI** | `gemini` | Reads `GEMINI.md` automatically |
+| **OpenCode** | `opencode` | Reads `AGENTS.md`; bundle installs via `bash scripts/integrate-kali.sh --yes` (skill + commands + `argus` on PATH) |
+| **Cursor / others** | open the folder | Open `AGENTS.md` and paste the test task below |
+
+**2. Give it this simple first task** (copy-paste, works in any of them):
+
+```text
+You are in the Argus repo. Read AGENTS.md and follow its hard rules.
+Task 1 (read-only): run `python3 main.py doctor` and
+`python3 main.py integrations list --detect`, then summarize what is ready.
+Task 2 (my own lab): run a methodology assessment of 127.0.0.1 with
+authorization LAB-TEST-001 and allow-list 127.0.0.1 only — no active or
+destructive steps. Summarize findings by severity, labelling unverified
+results clearly, and show me the report path.
+```
+
+**3. Check what your agent did:**
+
+```bash
+python3 main.py assessment list                       # your runs
+python3 main.py assessment report latest --format markdown
+```
+
+Argus enforces scope/approvals itself — whichever model drives it, an
+out-of-scope or unapproved action is refused and logged, not executed.
 
 ## 🧭 The five specialists
 

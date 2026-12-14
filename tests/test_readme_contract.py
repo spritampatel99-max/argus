@@ -25,6 +25,15 @@ class ReadmeContractTests(unittest.TestCase):
         for needle in ("ARGUS_LLM_BASE_URL", "Claude Code", "Codex", "Gemini", "OpenCode"):
             self.assertIn(needle, text)
 
+    def test_coding_agent_integration_is_documented_and_wired(self):
+        text = FRONT.read_text(encoding="utf-8")
+        for needle in ("git clone", "claude", "codex", "gemini", "opencode",
+                       "CLAUDE.md", "AGENTS.md", "GEMINI.md", "LAB-TEST-001"):
+            self.assertIn(needle, text)
+        for stub in ("CLAUDE.md", "GEMINI.md", "AGENTS.md"):
+            self.assertTrue((ROOT / stub).is_file(), stub)
+            self.assertIn("AGENTS.md", (ROOT / stub).read_text(encoding="utf-8"))
+
     def test_technical_readme_covers_architecture_and_safety(self):
         text = TECH.read_text(encoding="utf-8")
         for needle in ("coordinator", "ATHENA", "hash", "scope", "approval",
