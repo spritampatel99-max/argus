@@ -14,12 +14,13 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, IO, List, Optional
 
 from ..core.models import (
     Confidence,
@@ -113,18 +114,56 @@ class IntegrationResult:
         }
 
 
-def _kill_and_collect(process: subprocess.Popen) -> tuple[str, str]:
-    """Kill the whole child process group and collect output without hanging.
+def _collect_output(
+    process: subprocess.Popen,
+    stdout_file: Optional[IO[str]] = None,
+    stderr_file: Optional[IO[str]] = None,
+) -> tuple[str, str]:
+    """Collect output without waiting for inherited pipe writers.
 
-    Tools such as SpiderFoot spawn helpers that can keep the stdout pipe open
-    after the main process dies. A bare ``communicate()`` would then block
-    forever, so the wait is bounded and the pipes are closed on failure.
+    On Windows, child output goes to temporary files: a grandchild can keep a
+    pipe handle open long after the direct child exits, which makes
+    ``communicate()`` block even with a timeout. File streams avoid that wait.
     """
+    if stdout_file is None and stderr_file is None:
+        try:
+            stdout, stderr = process.communicate(timeout=5)
+            return stdout or "", stderr or ""
+        except subprocess.TimeoutExpired:
+            for stream in (process.stdout, process.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            return "", ""
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    chunks = []
+    for stream in (stdout_file, stderr_file):
+        if stream is None:
+            chunks.append("")
+            continue
+        try:
+            stream.flush()
+            stream.seek(0)
+            chunks.append(stream.read())
+        except (OSError, ValueError):
+            chunks.append("")
+    return chunks[0], chunks[1]
+
+
+def _kill_and_collect(
+    process: subprocess.Popen,
+    stdout_file: Optional[IO[str]] = None,
+    stderr_file: Optional[IO[str]] = None,
+) -> tuple[str, str]:
+    """Kill the child tree and collect whatever output it produced."""
     killed = False
     try:
         if os.name == "nt":
-            # Windows has no process groups; taskkill /T removes children that
-            # would otherwise keep the inherited stdout pipe open.
             subprocess.run(
                 ["taskkill", "/PID", str(process.pid), "/T", "/F"],
                 stdout=subprocess.DEVNULL,
@@ -146,17 +185,7 @@ def _kill_and_collect(process: subprocess.Popen) -> tuple[str, str]:
             process.kill()
         except OSError:
             pass
-    try:
-        stdout, stderr = process.communicate(timeout=5)
-        return stdout or "", stderr or ""
-    except subprocess.TimeoutExpired:
-        for stream in (process.stdout, process.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-        return "", ""
+    return _collect_output(process, stdout_file, stderr_file)
 
 
 def redact_argv(argv: List[str]) -> List[str]:
@@ -356,24 +385,44 @@ class BaseIntegration(ABC):
             raise IntegrationExecutionFailed("test runner returned an unsupported result")
 
         exec_id = execution_id or f"run_{uuid.uuid4().hex[:12]}"
+        stdout_file: Optional[IO[str]] = None
+        stderr_file: Optional[IO[str]] = None
+        if os.name == "nt":
+            try:
+                stdout_file = tempfile.TemporaryFile(
+                    mode="w+", encoding="utf-8", errors="replace"
+                )
+                stderr_file = tempfile.TemporaryFile(
+                    mode="w+", encoding="utf-8", errors="replace"
+                )
+            except OSError as exc:
+                raise IntegrationExecutionFailed(
+                    f"{self.name}: cannot create output files: {exc}"
+                ) from exc
         try:
             process = subprocess.Popen(
                 resolved,
                 cwd=str(cwd) if cwd else None,
                 env=merged_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stdout=stdout_file if stdout_file is not None else subprocess.PIPE,
+                stderr=stderr_file if stderr_file is not None else subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 shell=False,
-                start_new_session=True,
+                start_new_session=os.name != "nt",
             )
         except FileNotFoundError as exc:
+            for stream in (stdout_file, stderr_file):
+                if stream is not None:
+                    stream.close()
             raise IntegrationNotAvailable(
                 f"{self.name}: could not start {resolved[0]!r}: {exc}"
             ) from exc
         except OSError as exc:
+            for stream in (stdout_file, stderr_file):
+                if stream is not None:
+                    stream.close()
             raise IntegrationExecutionFailed(f"{self.name}: failed to start process: {exc}") from exc
 
         import time
@@ -383,7 +432,7 @@ class BaseIntegration(ABC):
             self._active[exec_id] = process
             already_cancelled = exec_id in self._cancel_requested
         if already_cancelled:
-            stdout, stderr = _kill_and_collect(process)
+            stdout, stderr = _kill_and_collect(process, stdout_file, stderr_file)
             return ProcessOutcome(
                 argv=resolved,
                 exit_code=-1,
@@ -397,13 +446,17 @@ class BaseIntegration(ABC):
             # when nobody on another thread kills the process directly.
             while True:
                 try:
-                    stdout, stderr = process.communicate(timeout=0.25)
+                    if os.name == "nt":
+                        process.wait(timeout=0.25)
+                        stdout, stderr = _collect_output(process, stdout_file, stderr_file)
+                    else:
+                        stdout, stderr = process.communicate(timeout=0.25)
                     break
                 except subprocess.TimeoutExpired:
                     with self._lock:
                         cancelled = exec_id in self._cancel_requested
                     if cancelled:
-                        stdout, stderr = _kill_and_collect(process)
+                        stdout, stderr = _kill_and_collect(process, stdout_file, stderr_file)
                         return ProcessOutcome(
                             argv=resolved,
                             exit_code=-1,
@@ -412,9 +465,9 @@ class BaseIntegration(ABC):
                             cancelled=True,
                             error="cancelled by operator",
                         )
-                    # Wall-clock guard against a wedged communicate() slice.
+                    # Wall-clock guard against a wedged wait/communicate slice.
                     if time.monotonic() > deadline:
-                        stdout, stderr = _kill_and_collect(process)
+                        stdout, stderr = _kill_and_collect(process, stdout_file, stderr_file)
                         return ProcessOutcome(
                             argv=resolved,
                             exit_code=-1,
@@ -438,6 +491,12 @@ class BaseIntegration(ABC):
             with self._lock:
                 self._active.pop(exec_id, None)
                 self._cancel_requested.discard(exec_id)
+            for stream in (stdout_file, stderr_file):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
     def cancel(self, execution_id: str) -> bool:
         """Request cancellation of a running process (may be called pre-start)."""

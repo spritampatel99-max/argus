@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from argus.core.config import load_integrations
-from argus.integrations.base import ProcessOutcome
+from argus.integrations.base import ProcessOutcome, _collect_output
 from argus.integrations.registry import ADAPTERS, SPECIALIST_ORDER
 
 EXPECTED = {
@@ -80,6 +80,21 @@ class SpecialistMatrixTests(unittest.TestCase):
                 with mock.patch.dict(os.environ, {"ARGUS_DETECT_TIMEOUT": "10"}):
                     detection = adapter.detect()
                 self.assertIsInstance(detection, dict)
+
+    def test_collect_output_reads_file_streams(self):
+        """Windows-style file capture must not depend on pipe EOF."""
+        class Finished:
+            returncode = 0
+
+            @staticmethod
+            def wait(timeout):
+                return 0
+
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out:
+            with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as err:
+                out.write("stdout")
+                err.write("stderr")
+                self.assertEqual(_collect_output(Finished(), out, err), ("stdout", "stderr"))
 
     def test_timeout_kills_descendants_and_returns(self):
         """A helper process holding stdout must not wedge a timed-out task."""
