@@ -197,6 +197,7 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(report["policy"]["store_weights_on_usb"])
 
 
+@unittest.skipIf(os.name == "nt", "POSIX shell wrapper cannot execute on Windows")
 class HermesWrapperDetectionTests(unittest.TestCase):
     def test_detects_spiderfoot_wrapper_without_a_clone(self):
         with tempfile.TemporaryDirectory() as tmp:

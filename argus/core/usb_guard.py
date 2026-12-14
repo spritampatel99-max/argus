@@ -144,9 +144,11 @@ def same_device(a: os.PathLike | str, b: os.PathLike | str) -> bool:
 
 def is_within(path: os.PathLike | str, parent: os.PathLike | str) -> bool:
     try:
-        Path(_norm(path)).relative_to(Path(_norm(parent)))
+        # resolve() normalises 8.3 short names on Windows and symlinks on Linux;
+        # without it, a path and its toolkit parent can look unrelated.
+        Path(_norm(path)).resolve().relative_to(Path(_norm(parent)).resolve())
         return True
-    except ValueError:
+    except (OSError, ValueError, RuntimeError):
         return False
 
 

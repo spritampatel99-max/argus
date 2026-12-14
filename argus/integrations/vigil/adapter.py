@@ -197,7 +197,7 @@ class VigilIntegration(BaseIntegration):
         if not configured:
             return None
         path = Path(configured).expanduser()
-        return path if path.is_dir() else None
+        return path.resolve() if path.is_dir() else None
 
     def _profile(self, task: TaskSpec) -> Dict[str, Any]:
         profiles = self.config.get("profiles") or {}

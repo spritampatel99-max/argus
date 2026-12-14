@@ -42,12 +42,15 @@ class DetectTimeoutTests(unittest.TestCase):
                     )
 
                 adapter._runner = runner
-                with mock.patch.dict(os.environ, {"ARGUS_DETECT_TIMEOUT": "10"}):
-                    data = adapter.detect()
+                # Simulate a detected binary on hosts without that tool.
+                with mock.patch.object(adapter, "which", return_value="/fake/tool"):
+                    with mock.patch.dict(os.environ, {"ARGUS_DETECT_TIMEOUT": "10"}):
+                        data = adapter.detect()
                 self.assertTrue(data["ready"], data.get("message"))
                 self.assertIn("timed out", data["message"])
 
 
+@unittest.skipIf(os.name == "nt", "bash integration script is a Kali/POSIX path")
 class KaliIntegrationScriptTests(unittest.TestCase):
     def test_script_exists_and_is_valid_bash(self):
         self.assertTrue(SCRIPT.is_file())
