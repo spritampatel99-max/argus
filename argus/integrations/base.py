@@ -120,14 +120,28 @@ def _kill_and_collect(process: subprocess.Popen) -> tuple[str, str]:
     after the main process dies. A bare ``communicate()`` would then block
     forever, so the wait is bounded and the pipes are closed on failure.
     """
+    killed = False
     try:
-        getpgid = getattr(os, "getpgid", None)
-        killpg = getattr(os, "killpg", None)
-        if getpgid is not None and killpg is not None:
-            killpg(getpgid(process.pid), getattr(signal, "SIGKILL", signal.SIGTERM))
+        if os.name == "nt":
+            # Windows has no process groups; taskkill /T removes children that
+            # would otherwise keep the inherited stdout pipe open.
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+            killed = True
         else:
-            process.kill()
-    except OSError:  # pragma: no cover - platform specific
+            getpgid = getattr(os, "getpgid", None)
+            killpg = getattr(os, "killpg", None)
+            if getpgid is not None and killpg is not None:
+                killpg(getpgid(process.pid), getattr(signal, "SIGKILL", signal.SIGTERM))
+                killed = True
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover - platform specific
+        pass
+    if not killed:
         try:
             process.kill()
         except OSError:
