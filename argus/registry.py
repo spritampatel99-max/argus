@@ -35,6 +35,8 @@ class ToolRegistry:
         self.scope_file = scope_file
 
     def register(self, tool: Tool) -> None:
+        if tool.name in self._tools:
+            raise ValueError(f"duplicate tool registration: {tool.name} (refusing to silently overwrite)")
         self._tools[tool.name] = tool
 
     def get(self, name: str) -> Optional[Tool]:
@@ -60,8 +62,22 @@ class ToolRegistry:
         if tool is None:
             return Result(task_id="", status="failed", summary=f"Unknown tool: {name}")
 
-        if tool.needs_target:
-            refusal = scope_check(target, self.scope_file)
+        # Scope-check the target AND every URL/host-bearing param actually used
+        # by handlers (params["url"] etc.). Checking only `target` let an
+        # in-scope target smuggle an out-of-scope URL to the handler.
+        url_params = ("url", "href", "address", "host", "hostname", "endpoint")
+        candidates = [target] if tool.needs_target else []
+        for key in url_params:
+            value = params.get(key)
+            if isinstance(value, str) and value.strip():
+                candidates.append(value)
+        for candidate in candidates:
+            text = str(candidate).strip()
+            if text.startswith("-") or any(ord(c) < 32 for c in text):
+                return Result(task_id="", status="needs_human",
+                              summary=f"OUT OF SCOPE: unsafe target {candidate!r} (leading '-' / control chars refused)",
+                              data={"out_of_scope": True})
+            refusal = scope_check(text, self.scope_file)
             if refusal:
                 return Result(task_id="", status="needs_human", summary=refusal, data={"out_of_scope": True})
 

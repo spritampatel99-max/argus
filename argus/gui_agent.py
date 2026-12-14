@@ -19,6 +19,15 @@ from .evidence import EvidenceStore
 from .protocol import Result, Task
 
 
+def _sandbox_args() -> list:
+    """--no-sandbox only when root (can't sandbox) or explicitly opted in."""
+    import os as _os
+    if _os.environ.get("ARGUS_BROWSER_NO_SANDBOX") == "1":
+        return ["--no-sandbox"]
+    if hasattr(_os, "geteuid") and _os.geteuid() == 0:
+        return ["--no-sandbox"]
+    return []
+
 class GuiAgent:
     def __init__(self, store: EvidenceStore, approved: bool = False):
         self.store = store
@@ -119,7 +128,7 @@ class GuiAgent:
         base = [
             binary,
             "--headless=new",
-            "--no-sandbox",
+            *_sandbox_args(),
             "--disable-gpu",
             "--hide-scrollbars",
             "--window-size=1280,2000",

@@ -36,7 +36,7 @@ B64_RE = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
 PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 
 PACK_BIN_ALLOWLIST = {
-    "nmap", "ping", "whois", "dig", "host", "traceroute", "whatweb", "nikto",
+    "nmap", "ping", "whois", "dig", "host", "traceroute", "whatweb", "nikto", "subfinder",
     "ffuf", "gobuster", "nuclei", "curl", "sqlmap", "wpscan", "hydra",
     "ssh-keyscan", "sshpass", "smbclient", "ldapsearch", "rpcclient",
     "enum4linux", "bloodhound-python", "certipy", "kerbrute", "nxc", "mysql",
@@ -60,9 +60,23 @@ def validate_pack_argv(argv: Any) -> Optional[str]:
             return "argv tokens must be non-empty strings"
         if "\x00" in token or len(token) > 600:
             return "argv token rejected"
-    binary = str(argv[0]).split("/")[-1]
+    binary = str(argv[0])
+    if "/" in binary or "\\" in binary:
+        return f"binary must be a bare name resolved via PATH, not a path: {binary}"
     if binary not in PACK_BIN_ALLOWLIST:
         return f"binary not allowed: {binary}"
+    # Per-binary dangerous options (option injection / arbitrary exec/write):
+    _DANGEROUS = {
+        "nc": {"-e", "--exec", "-c", "--command"},
+        "curl": {"-o", "--output", "-K", "--config", "--output-dir", "-D", "--dump-header"},
+        "sshpass": {"-p"},  # password must not sit in argv/ps; use key auth
+        "wget": {"-O", "--output-document"},
+    }
+    bad = _DANGEROUS.get(binary, set())
+    for token in argv[1:]:
+        flag = str(token).split("=", 1)[0]
+        if flag in bad:
+            return f"option not allowed for {binary}: {flag}"
     return None
 
 
@@ -136,8 +150,9 @@ def _mapping(ctx: Context) -> Dict[str, str]:
         "wordlist": str(ctx.fact("wordlist") or "/usr/share/wordlists/dirb/common.txt"),
         "lhost": str(ctx.fact("lhost") or ""),
         "lport": str(ctx.fact("lport") or "4444"),
-        "username": str(ctx.fact("username") or "admin"),
-        "password": str(ctx.fact("password") or "password"),
+        # No guessed credentials: username/password fall through to the
+        # ctx.facts merge below, and _expand fails closed (returns None)
+        # when a pack template needs a credential that was never supplied.
         "domain": str(ctx.fact("domain") or ""),
         "dc_ip": str(ctx.fact("dc_ip") or ctx.target),
         "ssh_target": str(ctx.fact("ssh_target") or ""),
@@ -292,11 +307,15 @@ class SpecSkill(Skill):
         if self.spec.tool == "ssh":
             if not ctx.fact("ssh_target"):
                 return None
-            command = _expand(self.spec.cmd, mapping)
+            # Same quoting as shell/webshell (was raw-unquoted: fact values
+            # such as a password containing ';' injected remote commands),
+            # and approval-gated via ssh_exec in DESTRUCTIVE_ACTIONS.
+            command = _expand(self.spec.cmd, _shell_mapping(ctx))
             if not command:
                 return None
             self._pending = {"kind": "ssh", "cmd": command}
-            return {"tool": "ssh_exec", "target": ctx.target, "params": {"cmd": command}}
+            return {"tool": "ssh_exec", "target": ctx.target,
+                    "params": {"cmd": command, "timeout": self.spec.timeout}}
 
         return None
 

@@ -41,8 +41,7 @@ class TaskTree:
         if node is None:
             node = self.add(node_id, node_id)
         node.status = status
-        if notes:
-            node.notes = notes[:500]
+        node.notes = notes[:500]  # always assign: "" clears stale blocker notes
 
     def get(self, node_id: str) -> Optional[TaskNode]:
         return self.nodes.get(node_id)

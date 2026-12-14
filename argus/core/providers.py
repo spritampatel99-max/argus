@@ -18,10 +18,19 @@ DEFAULT_FREELLMAPI = os.environ.get("FREELLMAPI_BASE_URL", "http://127.0.0.1:300
 CANDIDATE_MODELS = ["qwen2.5-coder:14b", "qwen3:8b"]
 
 
+_MAX_BODY = 1_000_000
+_MAX_MODELS = 500
+
+
 def _get_json(url: str, timeout: float = 3.0) -> Any:
+    timeout = max(0.1, min(float(timeout or 3.0), 10.0))
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - configured local endpoints
-        return json.loads(response.read().decode("utf-8", errors="replace"))
+        # Cap the read: a hostile/broken endpoint must not OOM the detect path.
+        raw = response.read(_MAX_BODY + 1)
+        if len(raw) > _MAX_BODY:
+            raise ValueError(f"provider response exceeds {_MAX_BODY} bytes")
+        return json.loads(raw.decode("utf-8", errors="replace"))
 
 
 def check_ollama(base_url: str = DEFAULT_OLLAMA) -> Dict[str, Any]:
@@ -44,7 +53,8 @@ def check_ollama(base_url: str = DEFAULT_OLLAMA) -> Dict[str, Any]:
     if isinstance(data, dict):
         for item in data.get("models") or []:
             if isinstance(item, dict) and item.get("name"):
-                names.append(str(item["name"]))
+                if len(names) < _MAX_MODELS:
+                    names.append(str(item["name"]))
     result["available"] = True
     result["models"] = sorted(names)
     result["candidate_models"] = [
@@ -72,11 +82,13 @@ def check_freellmapi(base_url: str = DEFAULT_FREELLMAPI) -> Dict[str, Any]:
     if isinstance(data, dict):
         for item in data.get("data") or []:
             if isinstance(item, dict) and item.get("id"):
-                names.append(str(item["id"]))
+                if len(names) < _MAX_MODELS:
+                    names.append(str(item["id"]))
     elif isinstance(data, list):
         for item in data:
             if isinstance(item, dict) and item.get("id"):
-                names.append(str(item["id"]))
+                if len(names) < _MAX_MODELS:
+                    names.append(str(item["id"]))
     result["available"] = True
     result["models"] = sorted(names)
     return result

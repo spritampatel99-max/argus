@@ -36,8 +36,8 @@ def _substitute(template: str, ctx: Context) -> str:
         "wordlist": str(ctx.fact("wordlist") or "/usr/share/wordlists/dirb/common.txt"),
         "lhost": str(ctx.fact("lhost") or ""),
         "lport": str(ctx.fact("lport") or "4444"),
-        "username": str(ctx.fact("username") or "admin"),
-        "password": str(ctx.fact("password") or "password"),
+        # No guessed credentials (facts merge below supplies real ones;
+        # propose() refuses to run when a placeholder stays unresolved).
     }
     for key, value in ctx.facts.items():
         if isinstance(value, (str, int, float)) and key not in mapping:
@@ -83,6 +83,8 @@ class ShellSkill(Skill):
         self._ran = True
         # Substitute {target}, {base_url}, etc. into args; ensure target is passed.
         args = [_substitute(a, ctx) for a in self.args]
+        if any(re.search(r"\{[a-z_]+\}", a) for a in args):
+            return None  # unresolved placeholder (e.g. missing credential): fail closed
         if "{target}" not in " ".join(self.args) and ctx.target:
             args.insert(0, ctx.target)
         cmd = [str(script_path)] + args
@@ -107,6 +109,7 @@ class ShellSkill(Skill):
             except OSError:
                 pass
 
+        _flags = FLAG_RE.findall(text)
         for line in text.splitlines():
             if "\t" not in line:
                 continue
@@ -117,8 +120,8 @@ class ShellSkill(Skill):
             evidence = parts[3] if len(parts) > 3 else ""
 
             if skill.startswith("flag.") or status == "found" or "flag" in detail.lower():
-                flags = FLAG_RE.findall(text)
-                if flags:
+                flags = _flags
+                if flags and not ctx.fact("flag"):
                     existing = list(ctx.fact("flags") or [])
                     merged = sorted(set(existing) | set(flags))
                     ctx.set_fact("flags", merged, source=self.name)
@@ -129,11 +132,12 @@ class ShellSkill(Skill):
                         proof_level=3,
                     )
 
-            ctx.validator.add(
-                title=f"shell: {skill} -> {status}",
-                evidence=f"{detail}\n{evidence}"[:1200],
-                proof_level=2 if status in ("confirmed", "ok") else 1,
-            )
+            if status in ("confirmed", "ok", "found"):
+                ctx.validator.add(
+                    title=f"shell: {skill} -> {status}",
+                    evidence=f"{detail}\n{evidence}"[:1200],
+                    proof_level=2 if status in ("confirmed", "ok") else 3,
+                )
 
     def done(self, ctx: Context) -> bool:
         return self._ran

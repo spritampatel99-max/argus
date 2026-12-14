@@ -19,3 +19,4 @@ skills:
   - {id: recon-nikto, name: Nikto web scan, tool: cli, argv: [nikto, -h, "{base_url}", -maxtime, 120s], tags: [recon, web, scan], parser: lines, produces: nikto, timeout: 180, approval: true}
   - {id: recon-ffuf-common, name: FFUF common directories, tool: cli, argv: [ffuf, -u, "{base_url}/FUZZ", -w, "{wordlist}", -s], tags: [recon, web, fuzz], parser: lines, produces: ffuf_common, timeout: 300}
   - {id: recon-ssl-scan, name: TLS cipher/cert scan, tool: cli, argv: [nmap, -Pn, -p, "443", --script, ssl-cert,ssl-enum-ciphers, "{target}"], tags: [recon, tls], parser: lines, produces: tls_scan, timeout: 180}
+  - {id: recon-subfinder, name: Subfinder passive subdomains, tool: cli, argv: [subfinder, -d, "{target}", -silent], tags: [recon, dns, subdomains], parser: lines, produces: subdomains, timeout: 180}

@@ -134,3 +134,32 @@ New sources reviewed for gaps (XXE, API, OSINT, deserialization, race, CORS, ope
 Integrated from this pass: SSTI probe (`{{7*7}}` canary), CORS/open-redirect probes pending,
 blue-team audit (`blue_audit`), cloud enumeration (`cloud_enum`), Windows privesc (`windows_privesc`),
 and the msfvenom payload builder (Android/Windows/Linux/macOS).
+
+## 9. Third research pass (2026-12-14) — API, headers, LLM01
+
+Live GitHub pass (methodology adapted, no third-party code copied):
+
+| Source | What it offers | Argus use |
+|---|---|---|
+| `todordev/pentesting-skills` / `yaklang/hack-skills` | 101-102 skill indexes; `api-sec` router, `api-recon-and-docs`, `api-authorization-and-bola` | New `ApiDocsSkill`: OpenAPI/Swagger discovery + GraphQL introspection (GET, bounded, L1) |
+| `briiirussell/cybersecurity-skills` (`prompt-injection`) | Direct/indirect injection probes, confirmed vs needs-validation split, MCP tool-poisoning checks | New `PromptInjectionSkill` (OWASP LLM01): operator-opt-in only (`llm_chat_endpoint` fact + approved run), L1-only candidates |
+| `GenAI-Security-Project/GenAI-LLM-Top10` (2026) | LLM01 Prompt Injection … LLM10 Improper Output Handling | LLM01 probe taxonomy; LLM06 excessive agency already mitigated by advisor allow-list + target pinning |
+| `OWASP/secure-agent-playbook`, `LLMSecurity/awesome-agent-skills-security` | Agent/skill supply-chain risks (AST01/AST02), SkillGuard/skillwall scanners | Roadmap: vet skill packs before load (allow-list already in `skillpack.validate_pack_argv`); pin tool definitions |
+| `projectdiscovery/subfinder`, `katana`, `nuclei-templates` | Passive subdomain enum; JS-aware crawler; 12k templates | `subfinder` added to recon pack + binary allow-list (guarded, fails closed if absent). katana/dalfox not installed on this host — roadmap only |
+| `TerminalSkills/skills` (`ai-pentesting`), `brovar/10x-pentest`, `ahmdobeidat/pentest-skills` | Lifecycle pipelines, file-driven chained stages, scope-kickoff hooks | Already Argus-shaped: scope gate → task tree → validator → report; coverage ledger remains backlog |
+| `hahwul/dalfox`, `n4uu/snitch` | DOM/AST-verified XSS; chained recon with dedup + diff alerts | Roadmap: dalfox pack once binary present; snitch-style diff is covered by `assessment compare` |
+
+Also integrated this pass (completed hardening backlog):
+- `SecurityHeadersSkill` (CSP/framing/nosniff/HSTS/Referrer/Permissions, one grouped L1 candidate).
+- Planner exception safety: raising `propose/done/observe/dispatch` degrades to a failed step,
+  malformed proposals validated, recovery retries count against `max_steps`.
+- Audit hash-chain: per-path cross-instance lock (fresh `AuditLog` per store call used to fork the chain).
+- Store: atomic JSON writes, raw-suffix validation, corrupt-line logging, evidence append lock.
+- Providers: 1 MiB response cap, clamped timeout, model-list cap.
+- Reports: Markdown cell/heading escaping + length caps (HTML was already escaped).
+- `hash_crack`: full-hash digest filenames (prefix collisions cross-mapped passwords), input caps, john failures handled.
+- `HttpSession.post`: JSON-body + headers support (GraphQL/LLM probes), backward compatible.
+
+Verified: `python3 -m unittest discover -s tests -q` → 164 tests OK
+(150 prior + 14 new in `tests/test_api_security.py`), plus a live loopback
+smoke run of the three new skills against a local HTTP fixture.

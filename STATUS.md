@@ -1,6 +1,6 @@
 # Argus Build Status
 
-Last updated: 2026-12-13
+Last updated: 2026-12-14
 
 ## Implemented
 
@@ -40,7 +40,7 @@ Last updated: 2026-12-13
 
 ## Verified
 
-- [x] `python -m unittest discover -s tests -q` → 91 tests pass (6 existing + 85 new)
+- [x] `python3 -m unittest discover -s tests -q` → 164 tests pass (incl. 5-round specialist ladder, 14 new API/LLM + hardening tests in `tests/test_api_security.py`; loopback smoke of new skills verified)
 - [x] `ruff check argus main.py tests` and `mypy argus/core argus/integrations` clean;
       `pip wheel .` builds an installable wheel with the `argus` console script
 - [x] `python main.py integrations list --detect` lists all five specialists

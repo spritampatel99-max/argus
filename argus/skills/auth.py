@@ -36,6 +36,7 @@ class AuthProbeSkill(Skill):
         self._hidden: Dict[str, str] = {}
         self._i = 0
         self._fetched = False
+        self._posted = False
 
     def _find_login(self, ctx: Context) -> Optional[Dict[str, Any]]:
         for ep in ctx.fact("surface") or []:
@@ -57,6 +58,7 @@ class AuthProbeSkill(Skill):
         if not self._fetched:
             self._fetched = True
             return {"tool": "http_get", "target": self._login["url"], "params": {"url": self._login["url"]}}
+        self._posted = True
         user, passwd = CREDS[self._i]
         names = self._login.get("params", [])
         data: Dict[str, str] = dict(self._hidden)
@@ -85,19 +87,30 @@ class AuthProbeSkill(Skill):
                 val = VALUE_RE.search(tag)
                 if nm:
                     self._hidden[nm.group(1)] = val.group(1) if val else ""
+            if self._posted:
+                # POST response with no hidden fields: this credential pair
+                # was TRIED (previously _i never advanced -> same pair until
+                # max_steps, risking account lockout). Advance and refetch.
+                self._i += 1
+                self._posted = False
+                self._hidden = {}
+                self._fetched = False
             return
         low = text.lower()
         fail = any(w in low for w in ("login failed", "incorrect", "invalid", "try again"))
         success = (not fail) and (any(w in low for w in ("welcome", "logout", "dashboard")) or "index.php" in url)
         user, passwd = CREDS[self._i]
         if success:
-            ctx.set_fact("auth_success", {"user": user, "password": passwd, "url": url}, source=self.name)
+            ctx.set_fact("auth_success", {"user": user, "url": url, "password_redacted": True}, source=self.name)
             ctx.validator.add(
                 title="auth: default credentials accepted",
-                evidence=f"{user}:{passwd} accepted at {url}",
+                evidence=f"default credentials for user '{user}' accepted at {url} (value redacted)",
                 proof_level=3,
             )
         self._i += 1
+        self._posted = False
+        self._hidden = {}
+        self._fetched = False  # refetch login form: CSRF tokens are often single-use
 
     def done(self, ctx: Context) -> bool:
         return bool(ctx.fact("auth_success")) or self._i >= len(CREDS)
@@ -150,12 +163,12 @@ class JwtSkill(Skill):
         if secret:
             ctx.validator.add(
                 title="jwt: weak HS256 secret cracked",
-                evidence=f"secret={secret} for token {self._token[:80]}",
+                evidence=f"weak HS256 secret cracked (value redacted) for token {self._token[:80]}",
                 proof_level=2,
             )
         elif str(header.get("alg", "")).lower() in ("none", "null"):
             ctx.validator.add(
-                title="jwt: alg=none accepted by token",
+                title="jwt: alg=none token observed (acceptance unverified)",
                 evidence=self._token[:120],
                 proof_level=1,
             )

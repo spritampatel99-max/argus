@@ -4,10 +4,17 @@ Report skill: turn a finished run into a Markdown pentest report.
 """
 from __future__ import annotations
 
-from datetime import datetime
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ..planner import Context
+
+_SECRET_FACT = re.compile(r"(password|passwd|token|secret|api[_-]?key|cookie|credential)", re.I)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def build_report(ctx: Context) -> Path:
@@ -17,14 +24,17 @@ def build_report(ctx: Context) -> Path:
         f"- **Goal:** {ctx.goal}",
         f"- **Target:** {ctx.target}",
         f"- **Run ID:** `{ctx.run_id}`",
-        f"- **Generated:** {datetime.utcnow().isoformat()}Z",
+        f"- **Generated:** {_now()}",
         "",
         "## Discovered facts",
         "",
     ]
     if ctx.facts:
         for key in sorted(ctx.facts):
-            lines.append(f"- **{key}:** `{ctx.facts[key]}`")
+            if _SECRET_FACT.search(str(key)):
+                lines.append(f"- **{key}:** `***redacted***`")
+            else:
+                lines.append(f"- **{key}:** `{ctx.facts[key]}`")
     else:
         lines.append("- (none)")
 

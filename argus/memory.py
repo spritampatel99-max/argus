@@ -9,10 +9,22 @@ so later runs can resume context.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+_SECRET_KEY = re.compile(r"(password|passwd|token|secret|api[_-]?key|cookie|credential|private[_-]?key)", re.I)
+
+
+def _is_secret_key(key: str) -> bool:
+    return bool(_SECRET_KEY.search(str(key)))
 
 
 class Memory:
@@ -66,11 +78,13 @@ class Memory:
 
     # ------------------------------------------------------------------ facts
     def set_fact(self, key: str, value: Any, target: str = "", source: str = "") -> None:
+        if _is_secret_key(key):
+            return  # credentials stay in the in-run Context only, never at rest
         if not isinstance(value, str):
             value = json.dumps(value, default=str)
         self._conn.execute(
             "INSERT OR REPLACE INTO facts (key, value, source, target, created_at) VALUES (?, ?, ?, ?, ?)",
-            (key, value, source, target, datetime.utcnow().isoformat() + "Z"),
+            (key, value, source, target, _now()),
         )
         self._conn.commit()
 
@@ -100,14 +114,14 @@ class Memory:
     def start_run(self, run_id: str, goal: str, target: str) -> None:
         self._conn.execute(
             "INSERT OR REPLACE INTO runs (run_id, goal, target, status, summary, started_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (run_id, goal, target, "running", "", datetime.utcnow().isoformat() + "Z"),
+            (run_id, goal, target, "running", "", _now()),
         )
         self._conn.commit()
 
     def finish_run(self, run_id: str, status: str, summary: str) -> None:
         self._conn.execute(
             "UPDATE runs SET status=?, summary=?, finished_at=? WHERE run_id=?",
-            (status, summary, datetime.utcnow().isoformat() + "Z", run_id),
+            (status, summary, _now(), run_id),
         )
         self._conn.commit()
 
@@ -126,7 +140,7 @@ class Memory:
         solve_id = uuid.uuid4().hex[:12]
         self._conn.execute(
             "INSERT INTO solves (solve_id, target, goal, summary, facts_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (solve_id, target, goal, summary, json.dumps(facts, default=str), datetime.utcnow().isoformat() + "Z"),
+            (solve_id, target, goal, summary, json.dumps({k: v for k, v in facts.items() if not _is_secret_key(k)}, default=str), _now()),
         )
         self._conn.commit()
         return solve_id
@@ -149,11 +163,13 @@ class Memory:
 
     # ---------------------------------------------------------------- lessons
     def record_lesson(self, signature: str, tool: str, reason: str, remedy: str, success: bool) -> None:
-        row = self._conn.execute("SELECT attempts, successes FROM lessons WHERE signature=?", (signature,)).fetchone()
+        row = self._conn.execute("SELECT attempts, successes, remedy FROM lessons WHERE signature=?", (signature,)).fetchone()
         attempts, successes = (row[0] + 1, row[1] + (1 if success else 0)) if row else (1, 1 if success else 0)
+        if row and row[1] > 0 and not success and "give up" in remedy.lower():
+            remedy = row[2]  # never overwrite a proven remedy with "give up"
         self._conn.execute(
             "INSERT OR REPLACE INTO lessons (signature, tool, reason, remedy, attempts, successes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (signature, tool, reason, remedy, attempts, successes, datetime.utcnow().isoformat() + "Z"),
+            (signature, tool, reason, remedy, attempts, successes, _now()),
         )
         self._conn.commit()
 

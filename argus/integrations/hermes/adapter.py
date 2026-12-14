@@ -246,6 +246,8 @@ class HermesIntegration(BaseIntegration):
             # The executable exists and started; a slow version query must not
             # make a working installation look unavailable on a busy host.
             result["ready"] = True
+            result["degraded"] = True
+            result["version_timed_out"] = True
             result["message"] = (
                 "SpiderFoot CLI detected; version query timed out "
                 "(raise ARGUS_DETECT_TIMEOUT if this persists)."
@@ -340,7 +342,18 @@ class HermesIntegration(BaseIntegration):
         if isinstance(requested, str):
             requested = [item.strip() for item in requested.split(",") if item.strip()]
         if requested:
-            allowed = self.allowed_modules()
+            # Tier separation is enforced here, not just by the operation's
+            # risk label: passive_intel may only run passive modules, even
+            # when settings name active ones (audit H3).
+            passive = set(self.config.get("passive_modules", []) or [])
+            active = set(self.config.get("active_modules", []) or [])
+            third = set(self.config.get("third_party_modules", []) or [])
+            if operation == "active_intel":
+                allowed = passive | active
+                if settings.get("allow_third_party_modules"):
+                    allowed |= third
+            else:
+                allowed = passive
             rejected = [item for item in requested if item not in allowed]
             if rejected:
                 raise IntegrationNotAvailable(
@@ -360,12 +373,15 @@ class HermesIntegration(BaseIntegration):
         modules = self._modules_for(task.operation, task.settings)
         if not modules:
             raise IntegrationNotAvailable("HERMES has no modules configured for this operation")
-        timeout = int(
-            task.settings.get("timeout_seconds")
-            or self.config.get("timeout_seconds")
-            or task.timeout_seconds
-        )
-        max_threads = int(task.settings.get("max_threads") or self.config.get("max_threads", 3) or 3)
+        try:
+            timeout = int(task.settings.get("timeout_seconds") or self.config.get("timeout_seconds") or task.timeout_seconds)
+        except (TypeError, ValueError):
+            timeout = task.timeout_seconds
+        timeout = max(10, min(timeout, int(task.timeout_seconds or 3600), 3600))
+        try:
+            max_threads = int(task.settings.get("max_threads") or self.config.get("max_threads", 3) or 3)
+        except (TypeError, ValueError):
+            raise IntegrationNotAvailable("HERMES refused non-numeric max_threads")
         max_threads = max(1, min(max_threads, 5))
         scan_profile = str(
             task.settings.get("scan_profile") or self.config.get("scan_profile") or ""
@@ -486,11 +502,11 @@ class HermesIntegration(BaseIntegration):
 
     # -- normalization -------------------------------------------------
     def _normalize(self, task: TaskSpec, events: Iterable[Dict[str, Any]]):
-        limit = int(
-            task.settings.get("max_findings")
-            or self.config.get("max_findings")
-            or 500
-        )
+        try:
+            limit = int(task.settings.get("max_findings") or self.config.get("max_findings") or 500)
+        except (TypeError, ValueError):
+            limit = 500
+        limit = max(1, min(limit, 5000))
         findings = []
         assets: List[str] = []
         open_ports = []
@@ -553,6 +569,8 @@ class HermesIntegration(BaseIntegration):
             )
 
         for code, data, module, source in open_ports:
+            if len(findings) >= limit:
+                break
             findings.append(
                 self.make_finding(
                     task,
@@ -601,6 +619,8 @@ class HermesIntegration(BaseIntegration):
             )
 
         for code, data, module, display in risky[:limit]:
+            if len(findings) >= limit:
+                break
             findings.append(
                 self.make_finding(
                     task,

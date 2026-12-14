@@ -39,8 +39,9 @@ from argus.skillpack import (
 from argus.shell_skill_runner import load_shell_skills
 from argus.ssh_client import SshSession
 from argus.safety import requires_approval as _requires_approval
-from argus.safety import shell_refusal
+from argus.safety import scope_check, shell_refusal
 from argus.skills.advisor import LLMAdvisorSkill
+from argus.skills.api_security import ApiDocsSkill, PromptInjectionSkill, SecurityHeadersSkill
 from argus.skills.ad import AdEnumSkill
 from argus.skills.auth import AuthProbeSkill, JwtSkill
 from argus.skills.blue import BlueTeamSkill
@@ -306,13 +307,13 @@ def build_registry(store: EvidenceStore, approved: bool):
         "http_post",
         "browser",
         "HTTP POST with session cookies (approval).",
-        lambda target, params: http.post(params.get("url", target), params.get("data", {}), approved=approved),
+        lambda target, params: http.post(params.get("url", target), params.get("data", {}), approved=approved, json_body=params.get("json"), headers=params.get("headers")),
     )
     reg(
         "http_cookie_set",
         "browser",
         "Set a session cookie.",
-        lambda target, params: http.set_cookie(params["name"], params["value"], params.get("domain", "")),
+        lambda target, params: http.set_cookie(params["name"], params["value"], params.get("domain", ""), approved=approved),
         needs_target=False,
     )
     reg("http_cookies", "browser", "List session cookies.", lambda target, params: http.cookies(), needs_target=False)
@@ -326,6 +327,7 @@ def build_registry(store: EvidenceStore, approved: bool):
             params["filename"],
             params["content"],
             params.get("content_type", "application/octet-stream"),
+            approved=approved,
         ),
     )
     reg(
@@ -351,7 +353,7 @@ def build_registry(store: EvidenceStore, approved: bool):
     )
     reg("desktop_flameshot", "gui", "Capture the screen with Flameshot.", lambda target, params: desktop.flameshot(params.get("label", "flameshot")), needs_target=False)
     reg("desktop_list_windows", "gui", "List visible desktop windows.", lambda target, params: desktop.list_windows(), needs_target=False)
-    reg("desktop_focus_window", "gui", "Focus a window by title.", lambda target, params: desktop.focus_window(params["name"]), needs_target=False)
+    reg("desktop_focus_window", "gui", "Focus a window by title.", lambda target, params: desktop.focus_window(params["name"], approved=approved), needs_target=False)
 
     # Self-upgrade: install a missing tool (approved runs only)
     def install_tool(target, params):
@@ -434,8 +436,15 @@ def build_registry(store: EvidenceStore, approved: bool):
     )
 
     def hash_crack(target, params):
-        hashes = params.get("hashes", [])
+        raw = params.get("hashes", [])
+        if isinstance(raw, str):
+            raw = raw.splitlines()
+        if not isinstance(raw, list):
+            raw = []
+        hashes = [h.strip() for h in raw if isinstance(h, str) and h.strip() and len(h.strip()) <= 512][:1000]
         wordlist = params.get("wordlist", "/usr/share/wordlists/rockyou.txt")
+        if not isinstance(wordlist, str) or wordlist.startswith("-"):
+            return Result(task_id="", status="failed", summary="invalid wordlist path")
 
         def fmt(h):
             h = h.strip()
@@ -458,12 +467,24 @@ def build_registry(store: EvidenceStore, approved: bool):
             hfile = store.base_dir / "tasks" / f"hashes_{f}.txt"
             hfile.parent.mkdir(parents=True, exist_ok=True)
             hfile.write_text("\n".join(hs) + "\n")
-            proc = subprocess.run(["john", f"--format={f}", f"--wordlist={wordlist}", str(hfile)], capture_output=True, text=True, timeout=900)
+            try:
+                proc = subprocess.run(["john", f"--format={f}", f"--wordlist={wordlist}", str(hfile)], capture_output=True, text=True, timeout=900)
+            except (OSError, subprocess.SubprocessError) as exc:
+                logs.append(store.save_log(f"hash_crack_{f}", f"john failed: {exc}"))
+                continue
             # Map each hash individually: for bare hashes john --show prints "?:password".
             for h in hs:
-                one = store.base_dir / "tasks" / f"one_{h[:10]}.txt"
+                # Full-hash digest filename: h[:10] collides for bcrypt/modular
+                # crypt hashes sharing a "$2b$12$...." prefix, silently
+                # cross-mapping cracked passwords to the wrong hash.
+                import hashlib as _hashlib
+
+                one = store.base_dir / "tasks" / f"one_{_hashlib.sha256(h.encode()).hexdigest()[:16]}.txt"
                 one.write_text(h + "\n")
-                show = subprocess.run(["john", f"--format={f}", "--show", str(one)], capture_output=True, text=True, timeout=60)
+                try:
+                    show = subprocess.run(["john", f"--format={f}", "--show", str(one)], capture_output=True, text=True, timeout=60)
+                except (OSError, subprocess.SubprocessError):
+                    continue
                 for line in show.stdout.splitlines():
                     if ":" in line and not line.startswith("0 "):
                         pw = line.split(":")[1].strip()
@@ -541,6 +562,9 @@ def cmd_agent(target: str, max_steps: int | None = None, yes: bool = False,
         SsrfSkill(),
         SstiSkill(),
         CorsSkill(),
+        SecurityHeadersSkill(),
+        ApiDocsSkill(),
+        PromptInjectionSkill(),
         OpenRedirectSkill(),
         CredsHarvestSkill(),
         HashCrackSkill(),
@@ -562,7 +586,7 @@ def cmd_agent(target: str, max_steps: int | None = None, yes: bool = False,
                 name="ssh_exec",
                 category="cli",
                 description="Run a command over SSH.",
-                handler=lambda target, params: ssh.exec(params["cmd"]),
+                handler=lambda target, params: ssh.exec(params["cmd"], timeout=params.get("timeout")),
             )
         )
         ctx.set_fact("ssh_target", f"{user}@{target}")
@@ -864,6 +888,15 @@ def main():
         return cmd_webshell(args.url)
 
     approved = getattr(args, "approve", False)
+
+    # Direct CLI subcommands must not bypass scope (registry is the gate for
+    # dispatched tools; these call Brain directly).
+    _scoped_target = getattr(args, "target", None) or getattr(args, "url", None)
+    if args.cmd in {"ping", "nmap", "curl", "ffuf", "sqlmap", "demo"} and _scoped_target:
+        refusal = scope_check(str(_scoped_target))
+        if refusal:
+            print(refusal)
+            return 2
 
     if args.cmd == "ping":
         brain = Brain(store, approved=False)

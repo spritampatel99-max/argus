@@ -63,21 +63,31 @@ class Validator:
 
     def add(self, title: str, evidence: str = "", proof_level: int = 0, answers: Optional[Dict[str, bool]] = None,
             cvss: Optional[Dict[str, Any]] = None) -> Candidate:
+        try:
+            proof_level = int(proof_level)
+        except (TypeError, ValueError):
+            proof_level = 0
+        proof_level = max(0, min(proof_level, 4))  # clamp: 99 must not become "validated+"
         answers = dict(answers or {})
+        has_evidence = bool(str(evidence or "").strip())
         answers.setdefault("in_scope", True)
-        answers.setdefault("non_destructive_evidence", True)
-        answers.setdefault("reproducible", proof_level >= 1)
-        answers.setdefault("security_impact", proof_level >= 2)
+        answers.setdefault("non_destructive_evidence", has_evidence)
+        answers.setdefault("reproducible", proof_level >= 1 and has_evidence)
+        answers.setdefault("security_impact", proof_level >= 2 and has_evidence)
         answers.setdefault("unique_root_cause", True)
-        answers.setdefault("root_cause_known", proof_level >= 1)
-        answers.setdefault("actionable", proof_level >= 2)
-        cand = Candidate(title=title, evidence=evidence[:2000], proof_level=proof_level, answers=answers, cvss=cvss)
+        answers.setdefault("root_cause_known", proof_level >= 1 and has_evidence)
+        answers.setdefault("actionable", proof_level >= 2 and has_evidence)
+        cand = Candidate(title=title, evidence=(evidence or "")[:2000], proof_level=proof_level, answers=answers, cvss=cvss)
         cand.proof_level_name = PROOF_LEVELS.get(proof_level, PROOF_LEVELS[0])
         self.candidates.append(cand)
         return cand
 
     def triage(self, cand: Candidate) -> Candidate:
+        cand.proof_level = max(0, min(int(cand.proof_level or 0), 4))
+        cand.proof_level_name = PROOF_LEVELS.get(cand.proof_level, PROOF_LEVELS[0])
         failed = cand.failed_questions()
+        if not str(cand.evidence or "").strip() and "evidence" not in failed:
+            failed = failed + ["evidence (empty)"]
         dup = any(
             c is not cand and c.verdict == "validated" and c.title.split(":")[0] == cand.title.split(":")[0]
             for c in self.candidates
@@ -113,7 +123,7 @@ class Validator:
     def render(self) -> str:
         lines = ["## Validation", ""]
         for c in self.candidates:
-            sev = f", {c.cvss['severity']} {c.cvss['score']}" if c.cvss else ""
+            sev = f", {c.cvss.get('severity', 'unknown')} {c.cvss.get('score', '')}" if c.cvss else ""
             lines.append(f"- **[{c.verdict.upper()}]** {c.title} ({c.proof_level_name}{sev})")
             if c.notes:
                 lines.append(f"  - {c.notes}")
@@ -134,8 +144,8 @@ class Validator:
                 "message": {"text": f"{c.title} ({c.proof_level_name})"},
                 "properties": {"proofLevel": c.proof_level, "verdict": c.verdict},
             }
-            if c.cvss:
-                result["properties"]["security-severity"] = str(c.cvss["score"])
+            if c.cvss and c.cvss.get("score") is not None:
+                result["properties"]["security-severity"] = str(c.cvss.get("score"))
                 result["properties"]["cvss"] = c.cvss
             results.append(result)
         return {

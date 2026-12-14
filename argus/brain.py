@@ -13,6 +13,55 @@ from typing import Any, Dict, List, Optional
 from .evidence import EvidenceStore
 from .protocol import Result, Task
 
+_MAX_TIMEOUT = 600
+_MAX_OUTPUT = 1_000_000
+
+
+def _check_target(value: str) -> str:
+    text = str(value or "").strip()
+    if not text or text.startswith("-") or any(ord(c) < 32 for c in text):
+        raise ValueError(f"unsafe target refused (empty/leading '-' /control chars): {value!r}")
+    return text
+
+
+def _kill_group(proc: "subprocess.Popen[str]") -> None:
+    try:
+        import os as _os
+        import signal as _signal
+        if hasattr(_os, "killpg"):
+            _os.killpg(_os.getpgid(proc.pid), _signal.SIGKILL)
+        else:
+            proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _redact_cmd(cmd: List[str]) -> List[str]:
+    out: List[str] = []
+    hide_next = False
+    for tok in cmd:
+        text = str(tok)
+        low = text.lower()
+        if hide_next:
+            out.append("***redacted***")
+            hide_next = False
+            continue
+        if any(k in low for k in ("password", "passwd", "apikey", "api-key", "token", "secret")):
+            if "=" in text:
+                out.append(text.split("=", 1)[0] + "=***redacted***")
+            else:
+                out.append("***redacted***")
+                if low in {"-p", "-password", "--password"}:
+                    hide_next = True
+            continue
+        if low in {"-p"}:
+            hide_next = True
+        out.append(text)
+    return out
+
 
 APPROVAL_REQUIRED_ACTIONS = {"sqlmap", "hydra", "msf", "msfvenom", "linpeas", "winpeas"}
 
@@ -39,12 +88,24 @@ class Brain:
         params: Optional[Dict[str, Any]] = None,
         timeout: int = 120,
     ) -> Result:
+        timeout = max(1, min(int(timeout or 120), _MAX_TIMEOUT))
+        # Reject option-injection in any argv element that is a bare target/url
+        # (values consumed as an option's argument, e.g. after -u/-w, are safe).
         task = Task.new(action=action, target=target, params=params or {})
         self.store.save_task(task)
 
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-            out = (proc.stdout or "") + (proc.stderr or "")
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                _kill_group(proc)
+                stdout, stderr = proc.communicate()
+                out = ((stdout or "") + (stderr or ""))[:_MAX_OUTPUT]
+                log_path = self.store.save_log(self._log_name(action, target), out)
+                return self._finish(Result(task_id=task.task_id, status="failed",
+                    summary=f"Timeout for: {action}", data={"timeout": True, "command": _redact_cmd(cmd), "log_file": str(log_path)}, evidence_files=[str(log_path)]))
+            out = ((stdout or "") + (stderr or ""))[:_MAX_OUTPUT]
             log_path = self.store.save_log(self._log_name(action, target), out)
             status = "success" if proc.returncode == 0 else "failed"
             return self._finish(
@@ -53,7 +114,7 @@ class Brain:
                     status=status,
                     summary=f"{action} exit={proc.returncode}",
                     data={
-                        "command": cmd,
+                        "command": _redact_cmd(cmd),
                         "returncode": proc.returncode,
                         "log_file": str(log_path),
                     },
@@ -70,17 +131,20 @@ class Brain:
             )
 
     def ping(self, target: str) -> Result:
-        return self.run_command(["ping", "-c", "2", target], "ping", target)
+        return self.run_command(["ping", "-c", "2", "--", _check_target(target)], "ping", target)
 
     def nmap(self, target: str) -> Result:
         return self.run_command(
-            ["nmap", "-sV", "--top-ports", "100", target], "nmap", target
+            ["nmap", "-sV", "--top-ports", "100", "--", _check_target(target)], "nmap", target
         )
 
     def curl_url(self, url: str) -> Result:
-        return self.run_command(["curl", "-sL", "--max-time", "30", url], "curl", url, {"url": url})
+        return self.run_command(["curl", "-sL", "--max-time", "30", "--", _check_target(url)], "curl", url, {"url": url})
 
     def ffuf(self, url: str, wordlist: str = "/usr/share/wordlists/dirb/common.txt") -> Result:
+        _check_target(url)
+        if str(wordlist).startswith("-"):
+            raise ValueError("unsafe wordlist path refused")
         return self.run_command(
             ["ffuf", "-u", url, "-w", wordlist, "-s"],
             "ffuf",

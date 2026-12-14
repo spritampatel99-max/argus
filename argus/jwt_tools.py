@@ -66,13 +66,19 @@ def verify_hs256(token: str, secret: str) -> bool:
     if len(parts) != 3:
         return False
     signing_input = f"{parts[0]}.{parts[1]}".encode()
-    expected = _b64url_encode(hmac.new(secret.encode(), signing_input, hashlib.sha256).digest())
-    return hmac.compare_digest(expected, parts[2])
+    expected = hmac.new(secret.encode(), signing_input, hashlib.sha256).digest()
+    try:
+        given = _b64url_decode(parts[2])
+    except Exception:
+        return False
+    return hmac.compare_digest(expected, given)
 
 
 def crack(token: str, wordlist_path: Optional[str] = None, extra: Optional[List[str]] = None) -> Optional[str]:
     words = list(DEFAULT_SECRETS)
-    if wordlist_path and Path(wordlist_path).exists():
+    if wordlist_path:
+        if not Path(wordlist_path).exists():
+            raise FileNotFoundError(f"JWT wordlist not found: {wordlist_path} (refusing to silently try defaults only)")
         words += [w.strip() for w in Path(wordlist_path).read_text(errors="replace").splitlines() if w.strip()]
     if extra:
         words = extra + words

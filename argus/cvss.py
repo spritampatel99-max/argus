@@ -54,6 +54,12 @@ class Cvss:
         return f"CVSS:3.1/AV:{self.av}/AC:{self.ac}/PR:{self.pr}/UI:{self.ui}/S:{self.s}/C:{self.c}/I:{self.i}/A:{self.a}"
 
     def score(self) -> float:
+        for _name, _val, _table in (("AV", self.av, AV), ("AC", self.ac, AC), ("UI", self.ui, UI),
+                                    ("C", self.c, CIA), ("I", self.i, CIA), ("A", self.a, CIA)):
+            if _val not in _table:
+                raise ValueError(f"invalid CVSS metric {_name}:{_val}")
+        if self.s not in ("U", "C") or self.pr not in ("N", "L", "H"):
+            raise ValueError(f"invalid CVSS metric S:{self.s} PR:{self.pr}")
         changed = self.s == "C"
         iss = 1 - ((1 - CIA[self.c]) * (1 - CIA[self.i]) * (1 - CIA[self.a]))
         if changed:
@@ -77,18 +83,24 @@ class Cvss:
 
     @staticmethod
     def parse(vector: str) -> "Cvss":
+        # Strict: all 8 metrics required and in-range. Garbage must raise,
+        # never silently become a critical 9.8 (defaults were max-impact).
         parts: Dict[str, str] = {}
-        for chunk in vector.replace("CVSS:3.1/", "").replace("CVSS:3.0/", "").split("/"):
+        text = str(vector or "").strip()
+        for prefix in ("CVSS:3.1/", "CVSS:3.0/", "cvss:3.1/", "cvss:3.0/"):
+            if text.lower().startswith(prefix.lower()):
+                text = text[len(prefix):]
+                break
+        for chunk in text.split("/"):
             if ":" in chunk:
                 k, v = chunk.split(":", 1)
-                parts[k] = v
-        return Cvss(
-            av=parts.get("AV", "N"),
-            ac=parts.get("AC", "L"),
-            pr=parts.get("PR", "N"),
-            ui=parts.get("UI", "N"),
-            s=parts.get("S", "U"),
-            c=parts.get("C", "H"),
-            i=parts.get("I", "H"),
-            a=parts.get("A", "H"),
-        )
+                parts[k.upper()] = v.strip().upper()
+        required = {"AV": AV, "AC": AC, "PR": None, "UI": UI, "S": {"U", "C"}, "C": CIA, "I": CIA, "A": CIA}
+        for key, table in required.items():
+            if key not in parts:
+                raise ValueError(f"invalid CVSS vector: missing {key} in {vector!r}")
+            valid = set(table) if isinstance(table, (dict, set)) else {"N", "L", "H"}
+            if parts[key] not in valid:
+                raise ValueError(f"invalid CVSS vector: {key}:{parts[key]} in {vector!r}")
+        return Cvss(av=parts["AV"], ac=parts["AC"], pr=parts["PR"], ui=parts["UI"],
+                    s=parts["S"], c=parts["C"], i=parts["I"], a=parts["A"])

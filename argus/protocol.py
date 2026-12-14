@@ -7,8 +7,12 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 @dataclass
@@ -18,7 +22,7 @@ class Task:
     target: str = ""
     params: Dict[str, Any] = field(default_factory=dict)
     requires_approval: bool = False
-    created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat() + "Z")
+    created_at: str = field(default_factory=lambda: _now())
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -34,7 +38,7 @@ class Task:
             target=data.get("target", ""),
             params=data.get("params", {}),
             requires_approval=data.get("requires_approval", False),
-            created_at=data.get("created_at", datetime.utcnow().isoformat() + "Z"),
+            created_at=data.get("created_at", _now()),
         )
 
     @staticmethod

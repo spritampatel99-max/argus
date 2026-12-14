@@ -28,21 +28,30 @@ def local_ip(probe_host: str = "192.0.2.1") -> str:
         s.close()
 
 
+_SECRET_HEADERS = {"authorization", "cookie", "set-cookie", "proxy-authorization"}
+_MAX_HITS = 500
+
+
 class _Handler(BaseHTTPRequestHandler):
     server: "_Server"
 
     def _record(self):
         token = self.path.strip("/").split("/")[0]
+        headers = {k: ("***redacted***" if k.lower() in _SECRET_HEADERS else v) for k, v in self.headers.items()}
         self.server.hits.append(
             {
                 "token": token,
                 "path": self.path,
                 "method": self.command,
                 "client": self.client_address[0],
-                "headers": dict(self.headers),
+                "headers": headers,
                 "time": time.time(),
             }
         )
+        # Cap retained hits: an unauthenticated listener must not be an
+        # unbounded memory sink for anyone who can reach the port.
+        if len(self.server.hits) > _MAX_HITS:
+            del self.server.hits[: len(self.server.hits) - _MAX_HITS]
         body = b"argus-oast-ok"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -90,7 +99,7 @@ class OastServer:
             self._server = None
 
     def token(self) -> str:
-        return uuid.uuid4().hex[:16]
+        return uuid.uuid4().hex  # full token: short prefixes are guessable/spoofable
 
     def url(self, token: str) -> str:
         return f"http://{self.ip}:{self.port}/{token}"

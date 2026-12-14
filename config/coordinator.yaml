@@ -1,0 +1,39 @@
+# ARGUS head-coordinator configuration.
+#
+# ARGUS (the orchestrator in argus/integrations/orchestrator.py, planned by
+# argus/core/coordinator.py) is the head/coordinator of its five agents. It
+# distributes work passive -> active -> destructive and populates the
+# default scope.permitted_operations from this file + policies.yaml.
+# It never grants scope/approvals itself; those gates stay in core/scope.py
+# and the orchestrator's per-task checks.
+version: 1
+
+coordinator:
+  name: argus
+  distribution_order: [passive, active, destructive]
+  # When scope.permitted_operations is empty, the coordinator fills it with
+  # the union of the planned agents' operations (fail-closed afterwards).
+  populate_permitted_operations: true
+  max_concurrency: 3
+
+agents:
+  athena:      # read-only methodology / triage knowledge
+    role: methodology
+    tier: passive
+    operations: [methodology, triage_guidance, report_guidance]
+  hermes:      # SpiderFoot OSINT; passive modules by default, active on approval tier
+    role: osint
+    tier: passive
+    operations: [passive_intel, active_intel]
+  echo:        # Sherlock username lookup across third-party sites
+    role: username_osint
+    tier: passive
+    operations: [username_lookup]
+  vigil:       # Nuclei template scanning (unverified signals)
+    role: template_vulnerability_scan
+    tier: active
+    operations: [template_scan, tech_scan, exposure_scan, misconfig_scan, cve_scan, tls_scan, network_scan]
+  vanguard:    # Strix application assessment / exploit validation (Docker + LLM)
+    role: app_assessment_and_validation
+    tier: active
+    operations: [app_assessment, exploit_validation]

@@ -115,16 +115,33 @@ class AuditLog:
     legacy by :meth:`verify`.
     """
 
+    # Locks are shared per resolved path across instances: AssessmentStore
+    # creates a fresh AuditLog per call, so a per-instance lock allowed two
+    # writers to read the same prev_hash and fork the chain.
+    _locks: Dict[str, threading.Lock] = {}
+    _locks_guard = threading.Lock()
+
+    @classmethod
+    def _lock_for(cls, path: Path) -> threading.Lock:
+        key = str(path.resolve()) if path.parent.exists() else str(path)
+        with cls._locks_guard:
+            return cls._locks.setdefault(key, threading.Lock())
+
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = self._lock_for(self.path)
 
     def _last_hash(self) -> str:
         if not self.path.exists():
             return ""
         try:
-            lines = self.path.read_text(encoding="utf-8", errors="replace").splitlines()
+            with open(self.path, "rb") as handle:
+                handle.seek(0, 2)
+                size = handle.tell()
+                handle.seek(max(0, size - 65536))
+                tail = handle.read().decode("utf-8", errors="replace")
+            lines = tail.splitlines()
         except OSError:
             return ""
         for line in reversed(lines):

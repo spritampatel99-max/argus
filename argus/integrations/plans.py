@@ -80,7 +80,11 @@ def build_steps(
     settings_by_specialist: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[Step]:
     """Return the configured steps for a profile or explicit specialist list."""
-    settings_by_specialist = settings_by_specialist or {}
+    # Normalize keys so API callers using 'hermes' are not silently ignored
+    # (the CLI already upper-cases; programmatic callers may not).
+    settings_by_specialist = {
+        str(k).strip().upper(): dict(v or {}) for k, v in (settings_by_specialist or {}).items()
+    }
     if specialists:
         steps: List[Step] = []
         for raw in specialists:

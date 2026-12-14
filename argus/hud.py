@@ -45,6 +45,7 @@ class HoverButton:
         self.bg = bg
         self.hover = hover
         self.command = command
+        self._enabled = True
         self.frame = tk.Frame(parent, bg=bg, cursor="hand2")
         self.label = tk.Label(
             self.frame, text=text, font=("TkFixedFont", 10, "bold"), fg=color, bg=bg,
@@ -52,7 +53,7 @@ class HoverButton:
         )
         self.label.pack()
         for w in (self.frame, self.label):
-            w.bind("<Button-1>", lambda _e: self.command())
+            w.bind("<Button-1>", lambda _e: self.command() if self._enabled else None)
             w.bind("<Enter>", lambda _e: self._paint(self.hover))
             w.bind("<Leave>", lambda _e: self._paint(self.bg))
 
@@ -65,9 +66,11 @@ class HoverButton:
         return self
 
     def set_enabled(self, enabled: bool) -> None:
+        # Toggle only sensitivity: overwriting self.command with a no-op
+        # permanently killed STOP (and RUN after the first run).
         fg = self.color if enabled else FG_DIM
+        self._enabled = enabled
         self.label.configure(fg=fg, cursor="hand2" if enabled else "arrow")
-        self.command = self.command if enabled else (lambda: None)
 
     def configure_text(self, text: str) -> None:
         self.label.configure(text=text)
@@ -238,16 +241,24 @@ class ArgusHUD:
         self.run_btn.set_enabled(False)
         self.stop_btn.set_enabled(True)
         self.footer.configure(text=f"running against {target}")
-        self._append(f"$ argus agent {target} --yes\n\n", "dim")
-
-        cmd = [sys.executable, str(ROOT / "main.py"), "agent", target, "--yes", "--max-steps", "60"]
+        # No blanket --yes: pressing RUN must not silently approve every
+        # destructive action. Operators opt in with ARGUS_HUD_AUTO_APPROVE=1.
+        import os as _os
+        auto_approve = _os.environ.get("ARGUS_HUD_AUTO_APPROVE") == "1"
+        cmd = [sys.executable, str(ROOT / "main.py"), "agent", target, "--max-steps", "60"]
+        if auto_approve:
+            cmd.append("--yes")
+        self._append(f"$ {' '.join(cmd)}\n\n", "dim")
         self.proc = subprocess.Popen(
             cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
         )
         threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
 
     def _reader(self, proc: subprocess.Popen) -> None:
-        assert proc.stdout is not None
+        if proc.stdout is None:
+            proc.wait()
+            self.queue.put(f"__EXIT__{proc.returncode}")
+            return
         for line in proc.stdout:
             self.queue.put(line)
         proc.wait()

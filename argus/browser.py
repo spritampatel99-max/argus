@@ -24,6 +24,15 @@ from .safety import requires_approval, safe_slug
 READ_ONLY_ACTIONS = {"browser_open", "browser_text", "browser_links", "browser_screenshot", "browser_cookies"}
 
 
+def _sandbox_args() -> list:
+    """--no-sandbox only when root (can't sandbox) or explicitly opted in."""
+    import os as _os
+    if _os.environ.get("ARGUS_BROWSER_NO_SANDBOX") == "1":
+        return ["--no-sandbox"]
+    if hasattr(_os, "geteuid") and _os.geteuid() == 0:
+        return ["--no-sandbox"]
+    return []
+
 class BrowserSession:
     """One browser instance shared across a whole agent run."""
 
@@ -57,7 +66,8 @@ class BrowserSession:
             opts = Options()
             if self.headless:
                 opts.add_argument("--headless=new")
-            opts.add_argument("--no-sandbox")
+            for _a in _sandbox_args():
+                opts.add_argument(_a)
             opts.add_argument("--disable-gpu")
             opts.add_argument("--disable-dev-shm-usage")
             opts.add_argument("--window-size=1366,900")

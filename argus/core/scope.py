@@ -190,6 +190,8 @@ def _entry_matches(value: Target, entry: str) -> bool:
         net = _network(value.value)
         entry_net = _network(entry)
         if net is not None and entry_net is not None:
+            if net.version != entry_net.version:
+                return False  # subnet_of raises TypeError across IP versions
             return net.subnet_of(entry_net)  # type: ignore[arg-type]
         return entry == value.value
 
@@ -206,6 +208,15 @@ def _entry_matches(value: Target, entry: str) -> bool:
     entry_host = entry.lower()
     if "://" in entry_host:
         entry_host = (urlparse(entry_host).hostname or "").lower()
+    # CIDR entries (10.0.0.0/8) must be tested as networks BEFORE stripping
+    # the /prefix into a /32 (previous code authorized only 10.0.0.0).
+    if value.type == TargetType.IP:
+        raw_net = _network(entry_host)
+        if raw_net is not None and "/" in entry_host:
+            try:
+                return ipaddress.ip_address(value.value) in raw_net
+            except (ValueError, TypeError):
+                return False
     entry_host = entry_host.split("/")[0].strip().rstrip(".")
 
     if value.type == TargetType.IP:
@@ -213,7 +224,7 @@ def _entry_matches(value: Target, entry: str) -> bool:
         if entry_net is not None:
             try:
                 return ipaddress.ip_address(value.value) in entry_net
-            except ValueError:
+            except (ValueError, TypeError):
                 return False
         return entry_host == value.value
 
@@ -287,9 +298,13 @@ class ScopePolicy:
         return None
 
     def check_operation(self, operation: str) -> Optional[str]:
+        # Fail closed: an empty permitted list authorizes no operation.
+        # The coordinator (Orchestrator.prepare) populates this from
+        # policies.yaml operations for the planned specialists when the
+        # operator did not specify it explicitly.
         permitted = self.scope.permitted_operations
         if not permitted:
-            return None
+            return "no permitted_operations configured; nothing is authorized (coordinator populates from policies)"
         if operation not in permitted:
             return f"operation '{operation}' is not in scope.permitted_operations"
         return None

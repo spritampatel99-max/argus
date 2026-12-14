@@ -42,6 +42,11 @@ class LLMClient:
 
         headers = {"Content-Type": "application/json"}
         if self.api_key:
+            from urllib.parse import urlparse
+            parsed = urlparse(self.base_url)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme == "http" and host not in ("127.0.0.1", "localhost", "::1"):
+                raise RuntimeError("refusing to send LLM API key over cleartext http:// to a non-loopback host; use https://")
             headers["Authorization"] = f"Bearer {self.api_key}"
         resp = requests.post(
             f"{self.base_url}/chat/completions",
@@ -51,7 +56,13 @@ class LLMClient:
         )
         resp.raise_for_status()
         data = resp.json()
-        return data["choices"][0]["message"]["content"]
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError(f"unexpected LLM response shape: {str(data)[:300]}") from exc
+        if not isinstance(content, str):
+            raise RuntimeError(f"unexpected LLM response shape (non-string content): {str(data)[:300]}")
+        return content
 
     def chat_json(self, messages: List[Dict[str, str]], temperature: float = 0.1) -> Dict[str, Any]:
         """Chat and parse the first JSON object in the reply."""

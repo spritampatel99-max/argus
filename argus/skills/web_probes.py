@@ -237,10 +237,12 @@ class IdorSkill(_QueueProbe):
         text = _text(result)
         if not text:
             return
-        if param not in self._baselines:
-            self._baselines[param] = ""
-        # A different object returned for a neighbouring id is a strong signal.
-        if re.search(r"\b(19|20)\d{2}\b|@|[A-Z][a-z]+ [A-Z][a-z]+", text):
+        # No baseline was ever fetched, so require a strong identity signal
+        # on the neighbouring id (email AND a person's name) and keep this
+        # at proof L1 "possible" — never a validated IDOR on a year/@ alone.
+        _email = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text)
+        _name = re.search(r"\b[A-Z][a-z]+ [A-Z][a-z]+\b", text)
+        if _email and _name:
             ctx.validator.add(
                 title=f"idor: neighbouring id returned data for '{param}'",
                 evidence=f"GET {url} (id+1)\n" + text[:800],
@@ -355,7 +357,11 @@ class SstiSkill(_QueueProbe):
 
     def handle(self, ctx: Context, result: Result) -> None:
         text = _text(result)
-        if "49" in text and self.CANARY in text:
+        # 49 must be ADJACENT to the canary (7*7 evaluated next to marker)
+        # and the literal payload must be gone — an unrelated "49" plus a
+        # reflected canary is not SSTI.
+        _adjacent = re.search(r"49\D{0,40}" + self.CANARY + "|" + self.CANARY + r"\D{0,40}49", text)
+        if _adjacent and "{{7*7}}" not in text:
             url, param, payload = self._pending or ("", "", "")
             ctx.validator.add(
                 title=f"ssti: template evaluated in '{param}'",

@@ -27,7 +27,7 @@ from ..base import (
     IntegrationResult,
     RawArtifact,
     redact_argv,
-)
+    read_capped,)
 
 _SEVERITIES = {"info", "low", "medium", "high", "critical", "unknown"}
 _SAFE_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,120}$")
@@ -127,6 +127,8 @@ class VigilIntegration(BaseIntegration):
             return result
         outcome = self.run_process([binary, "-version"], timeout=self.detect_timeout())
         if outcome.timed_out and not outcome.cancelled:
+            result["degraded"] = True
+            result["version_timed_out"] = True
             result["message"] = (
                 "Nuclei CLI detected; version query timed out "
                 "(raise ARGUS_DETECT_TIMEOUT if this persists)."
@@ -358,7 +360,7 @@ class VigilIntegration(BaseIntegration):
         raw_text = ""
         if output_file.is_file():
             try:
-                raw_text = output_file.read_text(encoding="utf-8", errors="replace")
+                raw_text = read_capped(output_file)
             except OSError:
                 raw_text = ""
         if not raw_text.strip():

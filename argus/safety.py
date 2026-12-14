@@ -4,7 +4,9 @@ Safety gate: scope enforcement + approval policy.
 
 Rules:
 - Only targets that are in scope may be touched. Scope is: explicit allow-list
-  (scope.json) OR private/lab ranges (RFC1918, loopback, link-local, .local).
+  (scope.json) OR RFC1918/loopback lab ranges. Link-local addresses
+  (169.254.0.0/16, fe80::/10 — incl. cloud metadata 169.254.169.254) are
+  denied unless explicitly allow-listed.
 - Actions marked *destructive* need explicit approval before running.
 - Everything is deny-by-default for the public internet.
 """
@@ -26,15 +28,22 @@ DESTRUCTIVE_ACTIONS = {
     "winpeas",
     "http_post",
     "http_upload",
+    "http_cookie_set",
     "browser_click",
     "browser_type",
     "browser_submit",
+    "browser_evaluate",
+    "browser_cookie_set",
     "desktop_type",
     "desktop_key",
     "desktop_click",
     "desktop_open_app",
-    "desktop_click",
-    "desktop_type",
+    "desktop_focus_window",
+    "local_shell",
+    "pack_exec_exploit",
+    "webshell_exec",
+    "ssh_exec",
+    "win_exec",
     "install_tool",
 }
 
@@ -56,9 +65,22 @@ def load_scope(scope_file: Optional[Path] = None) -> Iterable[str]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return []
+        return []  # fail closed for public hosts; malformed scope authorizes nothing extra
     entries = data.get("allow", []) if isinstance(data, dict) else data
+    if isinstance(entries, str):  # a bare string is one entry, not chars
+        entries = [entries]
+    if not isinstance(entries, (list, tuple, set)):
+        return []
     return [str(e).strip().lower() for e in entries if str(e).strip()]
+
+
+# Explicit lab networks. ip.is_private also matches documentation/reserved
+# ranges on modern Python, which must not be auto-authorized.
+_LAB_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128")
+)
+_METADATA_IPS = {"169.254.169.254", "fd00:ec2::254"}
 
 
 def _is_private_host(host: str) -> bool:
@@ -70,7 +92,9 @@ def _is_private_host(host: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return ip.is_private or ip.is_loopback or ip.is_link_local
+    if str(ip) in _METADATA_IPS or ip.is_link_local:
+        return False  # link-local/metadata only via explicit allow-list
+    return any(ip.version == net.version and ip in net for net in _LAB_NETWORKS)
 
 
 def is_in_scope(target: str, scope_file: Optional[Path] = None) -> bool:

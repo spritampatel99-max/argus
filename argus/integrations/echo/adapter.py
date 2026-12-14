@@ -24,7 +24,7 @@ from ..base import (
     IntegrationResult,
     RawArtifact,
     redact_argv,
-)
+    read_capped,)
 
 _CLAIMED = "claimed"
 _CSV_COLUMNS = [
@@ -75,12 +75,15 @@ class EchoIntegration(BaseIntegration):
             return result
         outcome = self.run_process([binary, "--version"], timeout=self.detect_timeout())
         if outcome.timed_out and not outcome.cancelled:
+            result["degraded"] = True
+            result["version_timed_out"] = True
             result["message"] = (
                 "Sherlock CLI detected; version query timed out "
                 "(raise ARGUS_DETECT_TIMEOUT if this persists)."
             )
         elif outcome.ok:
-            result["version"] = (outcome.stdout or outcome.stderr).strip().splitlines()[-1][:160]
+            _lines = (outcome.stdout or outcome.stderr).strip().splitlines()
+            result["version"] = _lines[-1][:160] if _lines else ""
         else:
             result["message"] = f"Sherlock failed to start (exit={outcome.exit_code})."
             result["stderr_tail"] = (outcome.stderr or "")[-500:]
@@ -253,7 +256,7 @@ class EchoIntegration(BaseIntegration):
         csv_path = workdir / f"{username}.csv"
         if csv_path.is_file():
             try:
-                csv_text = csv_path.read_text(encoding="utf-8", errors="replace")
+                csv_text = read_capped(csv_path)
             except OSError:
                 csv_text = ""
         if csv_text.strip():

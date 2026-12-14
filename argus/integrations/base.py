@@ -38,6 +38,8 @@ _SECRET_ARG = re.compile(
     r"(?i)(api[-_]?key|apikey|token|secret|password|passwd|authorization|bearer|cookie)"
 )
 
+_MAX_OUTPUT_CHARS = 10_000_000
+
 
 class IntegrationError(RuntimeError):
     """Base class for integration failures."""
@@ -121,14 +123,15 @@ def _collect_output(
 ) -> tuple[str, str]:
     """Collect output without waiting for inherited pipe writers.
 
-    On Windows, child output goes to temporary files: a grandchild can keep a
-    pipe handle open long after the direct child exits, which makes
-    ``communicate()`` block even with a timeout. File streams avoid that wait.
+    Child output goes to temporary files on every platform: a grandchild can
+    keep a pipe handle open long after the direct child exits, which makes
+    ``communicate()`` block even with a timeout. File streams avoid that
+    wait, and reads are capped so huge tool output cannot OOM the host.
     """
     if stdout_file is None and stderr_file is None:
         try:
             stdout, stderr = process.communicate(timeout=5)
-            return stdout or "", stderr or ""
+            return (stdout or "")[:_MAX_OUTPUT_CHARS], (stderr or "")[:_MAX_OUTPUT_CHARS]
         except subprocess.TimeoutExpired:
             for stream in (process.stdout, process.stderr):
                 if stream is not None:
@@ -140,7 +143,10 @@ def _collect_output(
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        pass
+        try:
+            process.kill()
+        except OSError:
+            pass
     chunks = []
     for stream in (stdout_file, stderr_file):
         if stream is None:
@@ -149,7 +155,7 @@ def _collect_output(
         try:
             stream.flush()
             stream.seek(0)
-            chunks.append(stream.read())
+            chunks.append(stream.read(_MAX_OUTPUT_CHARS + 1)[:_MAX_OUTPUT_CHARS])
         except (OSError, ValueError):
             chunks.append("")
     return chunks[0], chunks[1]
@@ -164,14 +170,16 @@ def _kill_and_collect(
     killed = False
     try:
         if os.name == "nt":
-            subprocess.run(
+            result = subprocess.run(
                 ["taskkill", "/PID", str(process.pid), "/T", "/F"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5,
                 check=False,
             )
-            killed = True
+            # Only a successful taskkill (or an already-exited child) counts;
+            # otherwise fall through to process.kill() below.
+            killed = result.returncode == 0 or process.poll() is not None
         else:
             getpgid = getattr(os, "getpgid", None)
             killpg = getattr(os, "killpg", None)
@@ -188,8 +196,22 @@ def _kill_and_collect(
     return _collect_output(process, stdout_file, stderr_file)
 
 
+MAX_ARTIFACT_BYTES = 10_000_000
+
+
+def read_capped(path: Path, cap: int = MAX_ARTIFACT_BYTES) -> str:
+    """Read at most *cap* bytes (fd-based, no whole-file slurp, no stat race)."""
+    with open(path, "rb") as handle:
+        return handle.read(cap + 1)[:cap].decode("utf-8", "replace")
+
+
 def redact_argv(argv: List[str]) -> List[str]:
-    """Hide secret values in a command recorded for audit."""
+    """Hide secret values in a command recorded for audit.
+
+    Covers flag values (``--apikey X`` / ``--apikey=X``), header-style values
+    (``--header=Authorization: Bearer ...``), concatenated flags, and URL
+    userinfo (``https://user:pass@host/``).
+    """
     out: List[str] = []
     secret_next = False
     for item in argv:
@@ -198,18 +220,24 @@ def redact_argv(argv: List[str]) -> List[str]:
             out.append("***redacted***")
             secret_next = False
             continue
-        if _SECRET_ARG.search(text) and "=" not in text:
-            if text.startswith("-"):
+        if "://" in text and "@" in text.split("://", 1)[1].split("/")[0]:
+            scheme, rest = text.split("://", 1)
+            hostpart = rest.split("/", 1)
+            host = hostpart[0].rsplit("@", 1)[-1]
+            suffix = ("/" + hostpart[1]) if len(hostpart) > 1 else ""
+            out.append(f"{scheme}://***redacted***@{host}{suffix}")
+            continue
+        if _SECRET_ARG.search(text):
+            if "=" in text:
+                key, _val = text.split("=", 1)
+                out.append(f"{key}=***redacted***")
+            elif text.startswith("-"):
                 out.append(text)
                 secret_next = True
             elif ":" in text:
                 out.append(text.split(":", 1)[0] + ": ***redacted***")
             else:
                 out.append("***redacted***")
-            continue
-        if "=" in text and _SECRET_ARG.search(text.split("=", 1)[0]):
-            key = text.split("=", 1)[0]
-            out.append(f"{key}=***redacted***")
             continue
         out.append(text)
     return out
@@ -362,6 +390,34 @@ class BaseIntegration(ABC):
             )
         return [executable] + argv[1:]
 
+    # Environment handed to upstream tools: an explicit allow-list, NOT the
+    # operator's whole environment (which holds LLM/cloud/ARGUS secrets that
+    # a compromised template/module could exfiltrate). Adapters opt in extra
+    # names via _extra_env_names(); callers may pass env= explicitly.
+    _ENV_ALLOWLIST = (
+        "PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ", "TERM",
+        "TMPDIR", "TEMP", "TMP", "SHELL", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "LD_LIBRARY_PATH",
+        "SystemRoot", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR",
+        "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+        "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+    )
+
+    def _extra_env_names(self) -> List[str]:
+        return []
+
+    def _subprocess_env(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        names = set(self._ENV_ALLOWLIST)
+        names.update(k for k in os.environ if k.startswith("LC_"))
+        try:
+            names.update(str(n) for n in self._extra_env_names())
+        except Exception:
+            pass
+        env_out = {k: os.environ[k] for k in names if k in os.environ}
+        if extra:
+            env_out.update({str(k): str(v) for k, v in extra.items()})
+        return env_out
+
     def run_process(
         self,
         argv: List[str],
@@ -372,9 +428,7 @@ class BaseIntegration(ABC):
         execution_id: Optional[str] = None,
     ) -> ProcessOutcome:
         resolved = self._resolve_argv(argv)
-        merged_env = os.environ.copy()
-        if env:
-            merged_env.update({str(k): str(v) for k, v in env.items()})
+        merged_env = self._subprocess_env(env)
 
         if self._runner is not None:
             outcome = self._runner(resolved, timeout, cwd, merged_env)
@@ -385,27 +439,23 @@ class BaseIntegration(ABC):
             raise IntegrationExecutionFailed("test runner returned an unsupported result")
 
         exec_id = execution_id or f"run_{uuid.uuid4().hex[:12]}"
-        stdout_file: Optional[IO[str]] = None
-        stderr_file: Optional[IO[str]] = None
-        if os.name == "nt":
-            try:
-                stdout_file = tempfile.TemporaryFile(
-                    mode="w+", encoding="utf-8", errors="replace"
-                )
-                stderr_file = tempfile.TemporaryFile(
-                    mode="w+", encoding="utf-8", errors="replace"
-                )
-            except OSError as exc:
-                raise IntegrationExecutionFailed(
-                    f"{self.name}: cannot create output files: {exc}"
-                ) from exc
+        # Spool stdout/stderr to temp files on every platform (bounded reads
+        # in _collect_output): pipes buffer unbounded output in RAM and can
+        # block on grandchild-held handles.
+        try:
+            stdout_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+            stderr_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise IntegrationExecutionFailed(
+                f"{self.name}: cannot create output files: {exc}"
+            ) from exc
         try:
             process = subprocess.Popen(
                 resolved,
                 cwd=str(cwd) if cwd else None,
                 env=merged_env,
-                stdout=stdout_file if stdout_file is not None else subprocess.PIPE,
-                stderr=stderr_file if stderr_file is not None else subprocess.PIPE,
+                stdout=stdout_file,
+                stderr=stderr_file,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
@@ -433,6 +483,14 @@ class BaseIntegration(ABC):
             already_cancelled = exec_id in self._cancel_requested
         if already_cancelled:
             stdout, stderr = _kill_and_collect(process, stdout_file, stderr_file)
+            with self._lock:
+                self._active.pop(exec_id, None)
+                self._cancel_requested.discard(exec_id)
+            for stream in (stdout_file, stderr_file):
+                try:
+                    stream.close()
+                except Exception:
+                    pass
             return ProcessOutcome(
                 argv=resolved,
                 exit_code=-1,
@@ -446,11 +504,8 @@ class BaseIntegration(ABC):
             # when nobody on another thread kills the process directly.
             while True:
                 try:
-                    if os.name == "nt":
-                        process.wait(timeout=0.25)
-                        stdout, stderr = _collect_output(process, stdout_file, stderr_file)
-                    else:
-                        stdout, stderr = process.communicate(timeout=0.25)
+                    process.wait(timeout=0.25)
+                    stdout, stderr = _collect_output(process, stdout_file, stderr_file)
                     break
                 except subprocess.TimeoutExpired:
                     with self._lock:
@@ -505,10 +560,18 @@ class BaseIntegration(ABC):
             process = self._active.get(execution_id)
         if process is None:
             return True  # recorded; run_process will honour it immediately
+        # Kill the process GROUP, not just the direct child (grandchildren
+        # such as nmap helpers / strix subprocesses must not survive).
         try:
-            process.kill()
-        except OSError:
-            return False
+            if os.name != "nt" and hasattr(os, "killpg") and hasattr(os, "getpgid"):
+                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            else:
+                process.kill()
+        except (OSError, ProcessLookupError):
+            try:
+                process.kill()
+            except OSError:
+                return False
         return True
 
     def workdir(self, task: TaskSpec, label: str = "") -> Path:

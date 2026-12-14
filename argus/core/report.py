@@ -22,9 +22,19 @@ from .models import (
 _VERIFIED = {VerificationStatus.CONFIRMED, VerificationStatus.ACCEPTED_RISK}
 
 
-def _md(value: Any) -> str:
+def _md(value: Any, limit: int = 500) -> str:
+    """Single-line, table-safe Markdown cell text.
+
+    Escapes backslash before ``|`` (order matters), drops control chars so
+    target-controlled text cannot inject headings/links into the report,
+    collapses whitespace and caps length so one huge field cannot blow up
+    the report.
+    """
     text = str(value if value is not None else "")
-    return text.replace("|", "\\|").replace("\n", " ")
+    text = "".join(ch if (ch >= " " or ch in "\t") else " " for ch in text)
+    text = " ".join(text.split())
+    text = text.replace("\\", "\\\\").replace("|", "\\|")
+    return text[:limit]
 
 
 def _finding_table(findings: List[Finding]) -> List[str]:
@@ -138,7 +148,7 @@ def build_markdown(
         in {VerificationStatus.UNVERIFIED, VerificationStatus.REQUIRES_MANUAL_VALIDATION}
     ]
     lines: List[str] = []
-    lines.append(f"# Argus assessment report — {assessment.name}")
+    lines.append(f"# Argus assessment report — {_md(assessment.name, limit=200)}")
     lines.append("")
     lines.append(f"- **Assessment ID:** `{assessment.assessment_id}`")
     lines.append(f"- **Generated:** {utcnow()}")
@@ -194,7 +204,7 @@ def build_markdown(
         lines.extend(_finding_table(findings))
         lines.append("")
         for finding in sort_findings(findings):
-            lines.append(f"### {finding.severity.value.upper()} — {finding.title}")
+            lines.append(f"### {finding.severity.value.upper()} — {_md(finding.title, limit=200)}")
             lines.append("")
             lines.append(f"- **Finding ID:** `{finding.finding_id}`")
             lines.append(f"- **Specialist / tool:** {finding.source_specialist} / {finding.source_tool}")
@@ -205,20 +215,24 @@ def build_markdown(
             lines.append(f"- **Asset:** `{finding.affected_asset or finding.target}`")
             if finding.description:
                 lines.append("")
-                lines.append(finding.description.strip())
+                # Target-controlled prose must not inject fake report sections.
+                desc = finding.description.strip()[:2000].replace("\n#", "\n\\#")
+                if desc.startswith("#"):
+                    desc = "\\" + desc
+                lines.append(desc)
             if finding.remediation:
                 lines.append("")
                 lines.append("**Remediation**")
                 for item in finding.remediation:
-                    lines.append(f"- {item}")
+                    lines.append(f"- {_md(item, limit=300)}")
             if finding.references:
                 lines.append("")
                 lines.append("**References**")
                 for item in finding.references[:20]:
-                    lines.append(f"- {item}")
+                    lines.append(f"- {_md(item, limit=300)}")
             if finding.evidence:
                 lines.append("")
-                lines.append(f"**Evidence:** {', '.join(f'`{item}`' for item in finding.evidence)}")
+                lines.append(f"**Evidence:** {', '.join('`' + _md(item, limit=120).replace('`', '') + '`' for item in finding.evidence)}")
             if finding.correlation_reason:
                 lines.append("")
                 lines.append(f"**Correlation:** {finding.correlation_reason}")
@@ -232,8 +246,8 @@ def build_markdown(
         lines.append("")
         for group in correlation_groups:
             lines.append(
-                f"- `{group.get('group_id')}` ({group.get('asset')}): {group.get('reason')} — "
-                + ", ".join(f"`{item}`" for item in group.get("member_ids", []))
+                f"- `{_md(group.get('group_id'), limit=80)}` ({_md(group.get('asset'), limit=120)}): {_md(group.get('reason'), limit=200)} — "
+                + ", ".join(f"`{_md(item, limit=80)}`" for item in group.get("member_ids", []))
             )
         lines.append("")
 
@@ -252,7 +266,7 @@ def build_markdown(
             )
             specialists_text = ", ".join(str(item) for item in specialists)
             lines.append(
-                f"| {_md(asset)} | {entry['findings']} | {specialists_text} | {entry['max_severity']} |"
+                f"| {_md(asset)} | {entry['findings']} | {_md(specialists_text, limit=120)} | {entry['max_severity']} |"
             )
         lines.append("")
 

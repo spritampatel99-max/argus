@@ -30,6 +30,7 @@ from ..core.models import (
     VerificationStatus,
     utcnow,
 )
+from ..core.coordinator import ArgusCoordinator
 from ..core.report import build_markdown, build_payload, build_sarif
 from ..core.scope import ScopeError, ScopePolicy, validate_target
 from ..core.store import AssessmentStore
@@ -61,6 +62,10 @@ class Orchestrator:
         self.store = store or AssessmentStore()
         self.policies = policies or load_policies()
         self.registry = registry or IntegrationRegistry(store=self.store, runner=runner)
+        # ARGUS-as-head: the coordinator plans/distributes work to the five
+        # agents; it grants nothing (scope/approval gates stay below).
+        _coord_cfg_path = Path(__file__).resolve().parent.parent.parent / "config" / "coordinator.yaml"
+        self.coordinator = ArgusCoordinator(policies=self.policies, config_path=_coord_cfg_path)
 
     # -- prepare -------------------------------------------------------
     def prepare(
@@ -89,6 +94,14 @@ class Orchestrator:
         )
         if not steps:
             raise ValueError("assessment plan is empty; choose a profile or --specialists")
+        # Coordinator distribution: passive -> active -> destructive (stable).
+        steps = self.coordinator.distribute(steps)
+        # Coordinator default: populate permitted_operations from the plan so
+        # ScopePolicy fails closed on any operation outside it.
+        if not scope.permitted_operations:
+            scope.permitted_operations = self.coordinator.default_permitted_operations(
+                [name for name, _op, _s in steps]
+            )
         max_tasks = int(self.policies.get("limits", {}).get("max_tasks", 25) or 25)
         if len(steps) > max_tasks:
             raise ValueError(
@@ -206,21 +219,32 @@ class Orchestrator:
         self._write_pid(assessment_id)
         audit.write("assessment.started", profile=assessment.profile, target=assessment.target.to_dict())
 
-        tasks = self.store.list_tasks(assessment_id)
-        if not tasks:
-            tasks = self._materialize_tasks(assessment, request)
-            for task in tasks:
-                self.store.save_task(task)
-                if task.status == TaskStatus.BLOCKED:
-                    audit.write(
-                        "task.blocked",
-                        task_id=task.task_id,
-                        specialist=task.specialist,
-                        operation=task.operation,
-                        reason=task.error,
-                    )
-        else:
-            audit.write("assessment.resumed", tasks=len(tasks))
+        try:
+            tasks = self.store.list_tasks(assessment_id)
+            if not tasks:
+                tasks = self._materialize_tasks(assessment, request)
+                for task in tasks:
+                    self.store.save_task(task)
+                    if task.status == TaskStatus.BLOCKED:
+                        audit.write(
+                            "task.blocked",
+                            task_id=task.task_id,
+                            specialist=task.specialist,
+                            operation=task.operation,
+                            reason=task.error,
+                        )
+            else:
+                audit.write("assessment.resumed", tasks=len(tasks))
+        except Exception as exc:
+            # Materialization runs AFTER set_status("running")/pid write and
+            # BEFORE the main try: without this, a malformed setting wedges
+            # the assessment in "running" forever (audit M10).
+            assessment.status = "failed"
+            assessment.notes = f"run error: {exc}"[:2000]
+            self.store.save_assessment(assessment)
+            audit.write("assessment.failed", error=str(exc)[:1000])
+            self._clear_pid(assessment_id)
+            raise
 
         findings: List[Finding] = self.store.load_findings(assessment_id)
         methodology_path = self.store.assessment_dir(assessment_id) / "methodology.json"
@@ -388,11 +412,14 @@ class Orchestrator:
             except ValueError:
                 risk = RiskLevel.ACTIVE
 
-            timeout = int(
-                step_settings.get("timeout_seconds")
-                or adapter.config.get("timeout_seconds")
-                or default_timeout
-            )
+            try:
+                timeout = int(
+                    step_settings.get("timeout_seconds")
+                    or adapter.config.get("timeout_seconds")
+                    or default_timeout
+                )
+            except (TypeError, ValueError):
+                timeout = default_timeout  # malformed settings must not wedge the run
             timeout = max(5, min(timeout, max_timeout))
 
             task = TaskSpec(
@@ -754,15 +781,14 @@ class Orchestrator:
         self, assessment: Assessment, tasks: List[TaskSpec], cancelled: bool
     ) -> str:
         statuses = {task.status for task in tasks}
+        completed = TaskStatus.COMPLETED in statuses
         if cancelled:
-            return "cancelled"
+            # Mixed completed+cancelled is partial, not a clean cancel/complete.
+            return "partial" if completed else "cancelled"
         if statuses == {TaskStatus.BLOCKED}:
             return "blocked"
-        completed = TaskStatus.COMPLETED in statuses
-        if statuses & {TaskStatus.FAILED, TaskStatus.TIMEOUT, TaskStatus.BLOCKED}:
+        if statuses & {TaskStatus.FAILED, TaskStatus.TIMEOUT, TaskStatus.BLOCKED, TaskStatus.CANCELLED}:
             return "partial" if completed else "failed"
-        if statuses == {TaskStatus.CANCELLED}:
-            return "cancelled"
         return "completed" if completed else "failed"
 
     # -- triage / report rebuild --------------------------------------

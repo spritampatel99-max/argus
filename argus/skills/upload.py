@@ -82,6 +82,8 @@ class UploadRceSkill(Skill):
     def observe(self, ctx: Context, result: Result) -> None:
         text = result.data.get("text", "") or ""
         if self._tested and (self._tested[-1] + "?c=id") == (result.data.get("url") or ""):
+            if not re.search(r"uid=\d+\(", text):
+                self._i += 1  # probe completed and failed: move to next bypass
             if re.search(r"uid=\d+\(", text):
                 url = self._tested[-1] + "?c="
                 ctx.set_fact("webshell_url", url, source=self.name)

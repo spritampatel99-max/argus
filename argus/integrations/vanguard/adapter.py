@@ -26,7 +26,7 @@ from ..base import (
     IntegrationResult,
     RawArtifact,
     redact_argv,
-)
+    read_capped,)
 
 _RUN_ARTIFACTS = [
     "vulnerabilities.json",
@@ -77,6 +77,12 @@ class VanguardIntegration(BaseIntegration):
     def binary(self) -> str:
         return str(self.config.get("binary") or "strix").strip() or "strix"
 
+    def _extra_env_names(self) -> List[str]:  # only Vanguard forwards LLM env
+        names = [str(v) for v in (self.config.get("llm_env_vars") or ["STRIX_LLM"])]
+        names += [str(v) for v in (self.config.get("api_key_env_vars") or ["LLM_API_KEY"])]
+        names += ["LLM_API_BASE", "LLM_MODEL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY"]
+        return names
+
     def _llm_env_status(self) -> Tuple[bool, List[str], List[str]]:
         required = [str(v) for v in (self.config.get("llm_env_vars") or ["STRIX_LLM"])]
         api_vars = [str(v) for v in (self.config.get("api_key_env_vars") or ["LLM_API_KEY"])]
@@ -111,6 +117,8 @@ class VanguardIntegration(BaseIntegration):
 
         outcome = self.run_process([binary, "--version"], timeout=self.detect_timeout())
         if outcome.timed_out and not outcome.cancelled:
+            result["degraded"] = True
+            result["version_timed_out"] = True
             result["message"] = (
                 "Strix CLI detected; version query timed out "
                 "(raise ARGUS_DETECT_TIMEOUT if this persists)."
@@ -249,6 +257,18 @@ class VanguardIntegration(BaseIntegration):
         candidates.sort(key=lambda path: path.stat().st_mtime, reverse=True)
         return candidates[0]
 
+    @staticmethod
+    def _contained(run_dir: Path, path: Path) -> Optional[Path]:
+        """Resolved path iff inside run_dir and not a symlink escape."""
+        try:
+            root = run_dir.resolve()
+            resolved = path.resolve()
+        except OSError:
+            return None
+        if resolved != root and root not in resolved.parents:
+            return None
+        return resolved
+
     def _read_artifacts(self, run_dir: Path) -> List[RawArtifact]:
         artifacts: List[RawArtifact] = []
         candidates = list(_RUN_ARTIFACTS)
@@ -257,11 +277,11 @@ class VanguardIntegration(BaseIntegration):
             if name and name not in candidates:
                 candidates.append(name)
         for name in candidates:
-            path = run_dir / name
-            if not path.is_file():
+            path = self._contained(run_dir, run_dir / name)
+            if path is None or not path.is_file():
                 continue
             try:
-                content = path.read_text(encoding="utf-8", errors="replace")
+                content = read_capped(path)
             except OSError:
                 continue
             artifacts.append(
@@ -275,9 +295,12 @@ class VanguardIntegration(BaseIntegration):
             )
         vuln_dir = run_dir / "vulnerabilities"
         if vuln_dir.is_dir():
-            for path in sorted(vuln_dir.glob("*.md"))[:100]:
+            for raw_path in sorted(vuln_dir.glob("*.md"))[:100]:
+                path = self._contained(run_dir, raw_path)
+                if path is None or not path.is_file():
+                    continue
                 try:
-                    content = path.read_text(encoding="utf-8", errors="replace")
+                    content = read_capped(path)
                 except OSError:
                     continue
                 artifacts.append(
@@ -296,7 +319,7 @@ class VanguardIntegration(BaseIntegration):
         if not path.is_file():
             return []
         try:
-            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            data = json.loads(read_capped(path))
         except (OSError, json.JSONDecodeError):
             return []
         if isinstance(data, dict):
@@ -321,7 +344,7 @@ class VanguardIntegration(BaseIntegration):
             path = run_dir / name
             if path.is_file():
                 try:
-                    walk(json.loads(path.read_text(encoding="utf-8", errors="replace")))
+                    walk(json.loads(read_capped(path)))
                 except (OSError, ValueError):
                     continue
         return max(found) if found else None
@@ -334,12 +357,11 @@ class VanguardIntegration(BaseIntegration):
         if not detection.get("ready"):
             raise IntegrationNotAvailable(detection.get("message") or "VANGUARD is not ready")
 
-        timeout = int(
-            task.settings.get("timeout_seconds")
-            or self.config.get("timeout_seconds")
-            or task.timeout_seconds
-        )
-        timeout = max(60, min(timeout, 14400))
+        try:
+            timeout = int(task.settings.get("timeout_seconds") or self.config.get("timeout_seconds") or task.timeout_seconds)
+        except (TypeError, ValueError):
+            timeout = task.timeout_seconds
+        timeout = max(60, min(timeout, int(task.timeout_seconds or 3600), 3600))
         scan_mode = str(task.settings.get("scan_mode") or self.config.get("scan_mode", "standard")).lower()
         if scan_mode not in {"quick", "standard", "deep"}:
             raise IntegrationNotAvailable(f"VANGUARD refused scan mode: {scan_mode!r}")
@@ -348,9 +370,10 @@ class VanguardIntegration(BaseIntegration):
         max_budget = task.settings.get("max_budget") or self.config.get("max_budget")
         if max_budget is not None:
             try:
+                import math as _math
                 max_budget = float(max_budget)
-                if max_budget <= 0:
-                    max_budget = None
+                if not _math.isfinite(max_budget) or max_budget <= 0 or max_budget > 100000:
+                    max_budget = None  # NaN/Inf must not defeat the spend cap
             except (TypeError, ValueError):
                 max_budget = None
 

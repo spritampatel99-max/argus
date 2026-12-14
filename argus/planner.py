@@ -16,6 +16,7 @@ by letting skills inspect result.status.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -26,6 +27,8 @@ from .protocol import Result
 from .registry import ToolRegistry
 from .tasktree import TaskTree
 from .validator import Validator
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -75,6 +78,22 @@ class Planner:
         self.max_steps = max_steps
         self.on_step = on_step
         self.recovery = recovery
+        self._dispatches = 0
+
+    def _dispatch(self, tool: str, target: Any, params: Any) -> Result:
+        """Dispatch once, counting it and turning crashes into Results.
+
+        Recovery/install retries are real tool executions, so they must count
+        against max_steps: previously a retry loop could exceed the budget.
+        A raising handler must not abort the whole run (task tree was left
+        ``active`` and the run record never finished).
+        """
+        self._dispatches += 1
+        try:
+            return self.ctx.registry.dispatch(tool, target=str(target), params=params or {})
+        except Exception as exc:  # noqa: BLE001 - a skill/tool bug is a failed step
+            log.exception("dispatch of %s raised", tool)
+            return Result(task_id="", status="failed", summary=f"{tool} raised: {exc}"[:500])
 
     def _step(self, skill: Skill, proposal: Dict[str, Any]) -> Result:
         ctx = self.ctx
@@ -84,10 +103,10 @@ class Planner:
         ctx.task_tree.add(skill.name, skill.description or skill.name)
         ctx.task_tree.add(node_id, f"{proposal['tool']} -> {proposal.get('target', ctx.target)}", parent=skill.name)
         ctx.task_tree.set_status(node_id, "active")
-        result = ctx.registry.dispatch(
+        result = self._dispatch(
             proposal["tool"],
-            target=proposal.get("target", ctx.target),
-            params=proposal.get("params", {}),
+            proposal.get("target", ctx.target),
+            proposal.get("params", {}),
         )
 
         # Self-healing: diagnose the failure, apply a remedy, retry once.
@@ -96,15 +115,15 @@ class Planner:
             if diag is not None:
                 retry: Optional[Result] = None
                 if diag.install_package and ctx.approved and "install_tool" in ctx.registry.names():
-                    install = ctx.registry.dispatch("install_tool", target=ctx.target, params={"package": diag.install_package})
+                    install = self._dispatch("install_tool", ctx.target, {"package": diag.install_package})
                     ctx.history.append(install)
                     if install.status == "success":
-                        retry = ctx.registry.dispatch(proposal["tool"], target=proposal.get("target", ctx.target), params=proposal.get("params", {}))
+                        retry = self._dispatch(proposal["tool"], proposal.get("target", ctx.target), proposal.get("params", {}))
                 elif diag.retry_proposal:
-                    retry = ctx.registry.dispatch(
+                    retry = self._dispatch(
                         diag.retry_proposal["tool"],
-                        target=diag.retry_proposal.get("target", ctx.target),
-                        params=diag.retry_proposal.get("params", {}),
+                        diag.retry_proposal.get("target", ctx.target),
+                        diag.retry_proposal.get("params", {}),
                     )
                 if retry is not None:
                     self.recovery.learn(diag, retry.status == "success")
@@ -124,7 +143,10 @@ class Planner:
             ctx.task_tree.set_status(node_id, "blocked", "approval required")
         else:
             ctx.task_tree.set_status(node_id, "blocked", result.summary[:200])
-        skill.observe(ctx, result)
+        try:
+            skill.observe(ctx, result)
+        except Exception:  # noqa: BLE001 - buggy skill must not abort the run
+            log.exception("skill %s observe() raised", skill.name)
         ctx.memory.set_fact(
             f"last_result:{skill.name}",
             {"tool": proposal["tool"], "status": result.status, "summary": result.summary[:500]},
@@ -132,26 +154,54 @@ class Planner:
             source=skill.name,
         )
         if self.on_step:
-            self.on_step(skill, proposal, result)
+            try:
+                self.on_step(skill, proposal, result)
+            except Exception:  # noqa: BLE001 - display callbacks never kill a run
+                log.exception("on_step callback raised")
         return result
+
+    @staticmethod
+    def _valid_proposal(proposal: Any) -> bool:
+        return (
+            isinstance(proposal, dict)
+            and isinstance(proposal.get("tool"), str)
+            and bool(proposal["tool"].strip())
+            and not proposal["tool"].startswith("-")
+            and (proposal.get("params") is None or isinstance(proposal.get("params"), dict))
+        )
 
     def run(self) -> Dict[str, Any]:
         ctx = self.ctx
+        self._dispatches = 0
         ctx.memory.start_run(ctx.run_id, ctx.goal, ctx.target)
         steps = 0
         status = "completed"
         while steps < self.max_steps:
             progressed = False
             for skill in self.skills:
-                if skill.done(ctx):
+                try:
+                    if skill.done(ctx):
+                        continue
+                except Exception:  # noqa: BLE001
+                    log.exception("skill %s done() raised; skipping", skill.name)
                     continue
-                if ctx.skill_steps.get(skill.name, 0) >= skill.max_steps:
+                if ctx.skill_steps.get(skill.name, 0) >= getattr(skill, "max_steps", 10):
                     continue
-                proposal = skill.propose(ctx)
+                try:
+                    proposal = skill.propose(ctx)
+                except Exception:  # noqa: BLE001
+                    log.exception("skill %s propose() raised; skipping", skill.name)
+                    continue
                 if not proposal:
                     continue
+                if not self._valid_proposal(proposal):
+                    # Counted as a step so a malformed-proposal loop terminates.
+                    ctx.skill_steps[skill.name] = ctx.skill_steps.get(skill.name, 0) + 1
+                    log.warning("skill %s returned malformed proposal %r", skill.name, str(proposal)[:200])
+                    continue
+                before = self._dispatches
                 result = self._step(skill, proposal)
-                steps += 1
+                steps += max(1, self._dispatches - before)
                 progressed = True
                 if result.status == "needs_approval":
                     status = "needs_approval"

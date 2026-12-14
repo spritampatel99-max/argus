@@ -77,7 +77,9 @@ class RecoveryEngine:
                 if retry:
                     return Diagnosis(sig, tool, "known lesson", remedy, retry_proposal=retry)
             if remedy.startswith("install:"):
-                return Diagnosis(sig, tool, "known lesson", remedy, install_package=remedy.split(":", 1)[1])
+                pkg = remedy.split(":", 1)[1]
+                if pkg in INSTALLABLE:  # re-validate: DB lessons never widen the allow-list
+                    return Diagnosis(sig, tool, "known lesson", remedy, install_package=pkg)
 
         # Tool missing.
         if re.search(r"tool not found|command not found|not installed|no such file or directory", low):
@@ -94,8 +96,9 @@ class RecoveryEngine:
             if target.startswith("http://"):
                 new_target = target.replace("http://", "https://", 1)
                 new_params = dict(params)
-                if "url" in new_params:
-                    new_params["url"] = new_target
+                if isinstance(new_params.get("url"), str) and new_params["url"].startswith("http://"):
+                    # Swap ONLY the scheme: keep path/query (was: target root).
+                    new_params["url"] = "https://" + new_params["url"][len("http://"):]
                 return Diagnosis(
                     sig, tool, "connection failed", "scheme:http->https",
                     retry_proposal={"tool": tool, "target": new_target, "params": new_params},

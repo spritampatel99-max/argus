@@ -147,6 +147,14 @@ def _primitive(value: Any) -> Any:
     return value
 
 
+def _safe_timeout(value: Any, default: int = 600) -> int:
+    try:
+        parsed = int(float(value)) if isinstance(value, str) and value.strip() else int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return parsed if 1 <= parsed <= 86400 else default
+
+
 def _uuid(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:16]}"
 
@@ -281,12 +289,13 @@ class TaskSpec:
             operation=str(data.get("operation", "")),
             target=Target.from_dict(data.get("target", {})),
             scope=Scope.from_dict(data.get("scope", {})),
-            risk=_enum(RiskLevel, data.get("risk"), RiskLevel.PASSIVE),
+            # Unknown/corrupt risk must fail MOST restrictive, never downgrade to PASSIVE.
+            risk=_enum(RiskLevel, data.get("risk"), RiskLevel.DESTRUCTIVE),
             approval=Approval.from_dict(data.get("approval", {})),
             settings=dict(data.get("settings", {})),
             requested_by=str(data.get("requested_by", "opencode")),
             created_at=str(data.get("created_at", utcnow())),
-            timeout_seconds=int(data.get("timeout_seconds", 600) or 600),
+            timeout_seconds=_safe_timeout(data.get("timeout_seconds")),
             status=_enum(TaskStatus, data.get("status"), TaskStatus.PENDING),
             result_ref=str(data.get("result_ref", "")),
             error=str(data.get("error", "")),
@@ -407,9 +416,9 @@ class Finding:
             ),
             target=str(data.get("target", "")),
             affected_asset=str(data.get("affected_asset", "")),
-            evidence=[str(v) for v in data.get("evidence", [])],
-            references=[str(v) for v in data.get("references", [])],
-            remediation=[str(v) for v in data.get("remediation", [])],
+            evidence=string_list(data.get("evidence", [])),
+            references=string_list(data.get("references", [])),
+            remediation=string_list(data.get("remediation", [])),
             first_seen=str(data.get("first_seen", utcnow())),
             last_seen=str(data.get("last_seen", utcnow())),
             raw_result_reference=str(data.get("raw_result_reference", "")),
@@ -418,7 +427,7 @@ class Finding:
             ),
             task_id=str(data.get("task_id", "")),
             metadata=dict(data.get("metadata", {})),
-            related_finding_ids=[str(v) for v in data.get("related_finding_ids", [])],
+            related_finding_ids=string_list(data.get("related_finding_ids", [])),
             correlation_group=str(data.get("correlation_group", "")),
             correlation_reason=str(data.get("correlation_reason", "")),
             triage_note=str(data.get("triage_note", "")),

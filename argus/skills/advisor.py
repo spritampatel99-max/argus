@@ -73,19 +73,74 @@ class LLMAdvisorSkill(Skill):
             self._asked = 6
             return None
 
+        # Validate LLM output types before any use (a non-dict / non-str tool
+        # used to crash the planner loop), and rebuild params server-side:
+        # the LLM may never aim a tool at a host other than this run's target
+        # (prompt-injection via page content must not become SSRF).
+        if not isinstance(decision, dict):
+            ctx.set_fact("llm_rejected_tool", "non-dict decision", source=self.name)
+            self._asked = 6
+            return None
         tool = decision.get("tool")
-        if tool not in READ_ONLY_TOOLS:
+        if not isinstance(tool, str) or tool not in READ_ONLY_TOOLS:
             ctx.set_fact("llm_rejected_tool", str(tool)[:100], source=self.name)
+            self._asked = 6
+            return None
+        params = self._safe_params(tool, decision.get("params"), ctx)
+        if params is None:
+            ctx.set_fact("llm_rejected_tool", f"unsafe params for {tool}", source=self.name)
             self._asked = 6
             return None
         self._pending = {
             "tool": tool,
-            "target": decision.get("target") or ctx.target,
-            "params": decision.get("params") or {},
+            "target": ctx.target,
+            "params": params,
         }
         self.advice.append({"why": decision.get("why", ""), **self._pending})
         ctx.set_fact("llm_why", decision.get("why", ""), source=self.name)
         return self._pending
+
+    @staticmethod
+    def _safe_params(tool: str, raw: Any, ctx: Context) -> Optional[Dict[str, Any]]:
+        """Rebuild advisor params from an allow-list; None = refuse."""
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, dict):
+            return None
+        from urllib.parse import urlparse
+
+        def _host(value: str) -> str:
+            text = str(value or "")
+            if "://" in text:
+                return (urlparse(text).hostname or "").lower()
+            return text.split("/")[0].split(":")[0].lower()
+
+        ctx_host = _host(ctx.target)
+        if tool in ("curl", "http_get", "ffuf"):
+            url = raw.get("url")
+            params: Dict[str, Any] = {}
+            if url is not None:
+                if not isinstance(url, str) or url.startswith("-"):
+                    return None
+                if _host(url) != ctx_host:
+                    return None  # LLM may not redirect the tool off-target
+                params["url"] = url
+            if tool == "ffuf":
+                effective = params.get("url", ctx.target)
+                if "FUZZ" not in str(effective):
+                    return None
+                wordlist = raw.get("wordlist")
+                if isinstance(wordlist, str) and not wordlist.startswith("-"):
+                    params["wordlist"] = wordlist
+            return params
+        if tool == "browser_text":
+            url = raw.get("url")
+            if url is None:
+                return {}
+            if not isinstance(url, str) or _host(url) != ctx_host:
+                return None
+            return {"url": url}
+        return {}  # browser_links / nmap: target only, no LLM params
 
     def observe(self, ctx: Context, result: Result) -> None:
         self._pending = None

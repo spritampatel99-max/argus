@@ -22,6 +22,15 @@ from .protocol import Result, Task
 from .safety import requires_approval, safe_slug
 
 
+def _sandbox_args() -> list:
+    """--no-sandbox only when root (can't sandbox) or explicitly opted in."""
+    import os as _os
+    if _os.environ.get("ARGUS_BROWSER_NO_SANDBOX") == "1":
+        return ["--no-sandbox"]
+    if hasattr(_os, "geteuid") and _os.geteuid() == 0:
+        return ["--no-sandbox"]
+    return []
+
 class DesktopBrowser:
     def __init__(self, store: EvidenceStore, approved: bool = False, profile_dir: Optional[Path] = None):
         self.store = store
@@ -61,21 +70,27 @@ class DesktopBrowser:
         return None
 
     def _find_window(self) -> Optional[str]:
-        if self._window_id:
-            return self._window_id
-        return self._newest_chromium_window()
+        # Only ever drive the window this process created (open() sets it);
+        # never fall back to some other Chromium window on the desktop.
+        return self._window_id
 
     @staticmethod
     def _chromium_ids() -> set:
         ids: set = set()
+        if not shutil.which("xdotool"):
+            return ids
         for args in (["--onlyvisible", "--class", "chromium"], ["--onlyvisible", "--name", "Chromium"]):
-            proc = subprocess.run(["xdotool", "search"] + args, capture_output=True, text=True, timeout=10)
+            try:
+                proc = subprocess.run(["xdotool", "search"] + args, capture_output=True, text=True, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                continue
             ids |= {line.strip() for line in proc.stdout.splitlines() if line.strip()}
         return ids
 
     def _newest_chromium_window(self) -> Optional[str]:
         ids = self._chromium_ids()
-        return sorted(ids)[-1] if ids else None
+        # Window ids are numeric strings: lexicographic sort picks "999" > "1000".
+        return sorted(ids, key=lambda x: int(x) if str(x).isdigit() else -1)[-1] if ids else None
 
     def _activate(self) -> bool:
         self._window_id = self._find_window()
@@ -94,13 +109,17 @@ class DesktopBrowser:
     # ----------------------------------------------------------------- actions
     def open(self, url: str = "about:blank") -> Result:
         task = self._task("desktop_browser_open", url, {"url": url})
+        if str(url).startswith("-") or not (str(url).startswith(("http://", "https://")) or url == "about:blank"):
+            return self._finish(Result(task_id=task.task_id, status="failed", summary=f"Refused URL (http/https/about:blank only, no leading '-'): {url!r}"))
+        if not shutil.which("xdotool"):
+            return self._finish(Result(task_id=task.task_id, status="failed", summary="xdotool not found; install it for desktop browser control."))
         binary = self._chromium()
         if not binary:
             return self._finish(Result(task_id=task.task_id, status="failed", summary="No chromium binary found."))
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         before = self._chromium_ids()
         self._proc = subprocess.Popen(
-            [binary, "--no-sandbox", "--disable-gpu", f"--user-data-dir={self.profile_dir}", url],
+            [binary, *_sandbox_args(), "--disable-gpu", f"--user-data-dir={self.profile_dir}", url],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -109,7 +128,7 @@ class DesktopBrowser:
             time.sleep(0.5)
             new_ids = self._chromium_ids() - before
             if new_ids:
-                self._window_id = sorted(new_ids)[-1]
+                self._window_id = sorted(new_ids, key=lambda x: int(x) if str(x).isdigit() else -1)[-1]
                 subprocess.run(["xdotool", "windowactivate", "--sync", self._window_id], capture_output=True, timeout=10)
                 return self._finish(
                     Result(task_id=task.task_id, status="success", summary=f"Chromium window open ({url}), window id {self._window_id}.")
@@ -164,8 +183,9 @@ class DesktopBrowser:
 
     def window_title(self) -> Result:
         task = self._task("desktop_window_title", "browser")
-        if not self._activate():
+        if not self._window_id:
             return self._finish(Result(task_id=task.task_id, status="failed", summary="No browser window."))
+        # Read-only: query the known window WITHOUT activating/focusing it.
         proc = subprocess.run(["xdotool", "getwindowname", self._window_id or ""], capture_output=True, text=True, timeout=10)
         return self._finish(Result(task_id=task.task_id, status="success", summary=f"Window title: {proc.stdout.strip()}", data={"title": proc.stdout.strip()}))
 
@@ -222,8 +242,11 @@ class DesktopBrowser:
                 windows.append({"id": wid, "title": name})
         return self._finish(Result(task_id=task.task_id, status="success", summary=f"{len(windows)} windows: " + ", ".join(w["title"][:40] for w in windows[:8]), data={"windows": windows}))
 
-    def focus_window(self, name: str) -> Result:
+    def focus_window(self, name: str, approved: bool = False) -> Result:
         task = self._task("desktop_focus_window", name)
+        blocked = self._guard(task, approved)  # desktop_focus_window is destructive-gated
+        if blocked:
+            return blocked
         proc = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", name], capture_output=True, text=True, timeout=10)
         ids = [i for i in proc.stdout.splitlines() if i.strip()]
         if not ids:

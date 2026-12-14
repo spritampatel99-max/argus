@@ -4,12 +4,20 @@ Evidence store: logs, screenshots, findings.
 """
 from __future__ import annotations
 
-from datetime import datetime
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
 from .protocol import Result, Task
 from .core import usb_guard
+
+_SAFE_FILE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _safe_name(value: str, limit: int = 80) -> str:
+    cleaned = _SAFE_FILE.sub("_", str(value or "")).strip("._")
+    return (cleaned or "item")[:limit]
 
 
 class EvidenceStore:
@@ -34,16 +42,14 @@ class EvidenceStore:
             d.mkdir(parents=True, exist_ok=True)
 
     def save_log(self, name: str, content: str) -> Path:
-        ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-        safe_name = name.replace(" ", "_").replace("/", "_")
-        p = self.logs_dir / f"{ts}_{safe_name}.txt"
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        p = self.logs_dir / f"{ts}_{_safe_name(name)}.txt"
         p.write_text(content, encoding="utf-8", errors="replace")
         return p
 
     def screenshot_path(self, label: str) -> Path:
-        ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-        safe = label.replace(" ", "_").replace("/", "_")
-        return self.screenshots_dir / f"{ts}_{safe}.png"
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        return self.screenshots_dir / f"{ts}_{_safe_name(label)}.png"
 
     def add_finding(self, title: str, body: str):
         header = f"\n## {title}\n\n"
@@ -55,13 +61,13 @@ class EvidenceStore:
 
     def save_task(self, task: Task) -> Path:
         """Persist a Task to the queue so a GUI agent (or the Brain) can pick it up."""
-        p = self.queue_dir / f"{task.task_id}.json"
+        p = self.queue_dir / f"{_safe_name(task.task_id)}.json"
         p.write_text(task.to_json(), encoding="utf-8")
         return p
 
     def save_result(self, result: Result) -> Path:
         """Persist a Result to the results folder for later review/reporting."""
-        p = self.results_dir / f"{result.task_id}.json"
+        p = self.results_dir / f"{_safe_name(result.task_id)}.json"
         p.write_text(result.to_json(), encoding="utf-8")
         return p
 

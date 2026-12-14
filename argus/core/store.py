@@ -23,8 +23,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import re
 import shutil
+import threading
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -40,8 +43,24 @@ from .models import (
     utcnow,
 )
 
+log = logging.getLogger(__name__)
+
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$")
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+_SAFE_SUFFIX = re.compile(r"^[A-Za-z0-9]{1,10}$")
+_APPEND_LOCK = threading.Lock()
+
+
+def _atomic_write(path: Path, text: str) -> Path:
+    """Write via a sibling temp file so a crash cannot corrupt the target."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return path
 
 
 def _safe_id(value: str, label: str) -> str:
@@ -107,10 +126,7 @@ class AssessmentStore:
 
     def save_assessment(self, assessment: Assessment) -> Path:
         path = self.assessment_dir(assessment.assessment_id) / "assessment.json"
-        path.write_text(
-            json.dumps(assessment.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
-        )
-        return path
+        return _atomic_write(path, json.dumps(assessment.to_dict(), indent=2, ensure_ascii=False))
 
     def load_assessment(self, assessment_id: str) -> Assessment:
         path = self.assessment_dir(assessment_id) / "assessment.json"
@@ -120,6 +136,8 @@ class AssessmentStore:
 
     def list_assessments(self) -> List[Assessment]:
         items: List[Assessment] = []
+        if not self.assessments_dir.exists():
+            return []
         for directory in sorted(self.assessments_dir.iterdir(), reverse=True):
             if not directory.is_dir():
                 continue
@@ -128,7 +146,8 @@ class AssessmentStore:
                 continue
             try:
                 items.append(Assessment.from_dict(json.loads(path.read_text(encoding="utf-8"))))
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError) as exc:
+                log.warning("skipping corrupt store file %s: %s", path, exc)
                 continue
         items.sort(key=lambda item: item.created_at, reverse=True)
         return items
@@ -144,7 +163,7 @@ class AssessmentStore:
     # -- tasks ---------------------------------------------------------
     def save_task(self, task: TaskSpec) -> Path:
         path = self._dir(task.assessment_id, "tasks") / f"{_safe_id(task.task_id, 'task_id')}.json"
-        path.write_text(json.dumps(task.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+        _atomic_write(path, json.dumps(task.to_dict(), indent=2, ensure_ascii=False))
         return path
 
     def load_task(self, assessment_id: str, task_id: str) -> TaskSpec:
@@ -159,7 +178,8 @@ class AssessmentStore:
         for path in sorted(directory.glob("*.json")):
             try:
                 tasks.append(TaskSpec.from_dict(json.loads(path.read_text(encoding="utf-8"))))
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError) as exc:
+                log.warning("skipping corrupt store file %s: %s", path, exc)
                 continue
         return tasks
 
@@ -169,7 +189,7 @@ class AssessmentStore:
             self._dir(execution.assessment_id, "executions")
             / f"{_safe_id(execution.execution_id, 'execution_id')}.json"
         )
-        path.write_text(json.dumps(execution.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+        _atomic_write(path, json.dumps(execution.to_dict(), indent=2, ensure_ascii=False))
         return path
 
     def list_executions(self, assessment_id: str) -> List[ExecutionRecord]:
@@ -180,7 +200,8 @@ class AssessmentStore:
         for path in sorted(directory.glob("*.json")):
             try:
                 items.append(ExecutionRecord.from_dict(json.loads(path.read_text(encoding="utf-8"))))
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError) as exc:
+                log.warning("skipping corrupt store file %s: %s", path, exc)
                 continue
         return items
 
@@ -194,6 +215,9 @@ class AssessmentStore:
         *,
         suffix: str = "json",
     ) -> Path:
+        suffix = str(suffix or "json").lower().lstrip(".")
+        if not _SAFE_SUFFIX.match(suffix):
+            raise ValueError(f"invalid raw suffix: {suffix!r}")
         directory = self._dir(assessment_id, "raw") / _safe_filename(specialist.lower(), 30)
         directory.mkdir(parents=True, exist_ok=True)
         stamp = utcnow().replace(":", "").replace("-", "").replace(".", "")[:18]
@@ -238,7 +262,7 @@ class AssessmentStore:
             collection_method=collection_method,
             media_type=media_type,
         )
-        with open(self.assessment_dir(assessment_id) / "evidence.jsonl", "a", encoding="utf-8") as handle:
+        with _APPEND_LOCK, open(self.assessment_dir(assessment_id) / "evidence.jsonl", "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record.to_dict(), ensure_ascii=False) + "\n")
         return record
 
@@ -254,7 +278,8 @@ class AssessmentStore:
                     continue
                 try:
                     records.append(EvidenceRecord.from_dict(json.loads(line)))
-                except (ValueError, KeyError):
+                except (ValueError, KeyError) as exc:
+                    log.warning("skipping corrupt evidence line in %s: %s", path, exc)
                     continue
         return records
 
@@ -267,7 +292,7 @@ class AssessmentStore:
         path = directory / f"{_safe_id(finding.finding_id, 'finding_id')}.json"
         if path.exists():
             raise FileExistsError(f"finding already exists: {finding.finding_id}")
-        path.write_text(json.dumps(finding.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+        _atomic_write(path, json.dumps(finding.to_dict(), indent=2, ensure_ascii=False))
         return path
 
     def load_findings(self, assessment_id: str) -> List[Finding]:
@@ -278,22 +303,20 @@ class AssessmentStore:
         for path in sorted(directory.glob("*.json")):
             try:
                 items.append(Finding.from_dict(json.loads(path.read_text(encoding="utf-8"))))
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError) as exc:
+                log.warning("skipping corrupt store file %s: %s", path, exc)
                 continue
         return items
 
     def save_findings(self, assessment_id: str, findings: List[Finding]) -> Path:
         path = self.assessment_dir(assessment_id) / "findings.json"
-        path.write_text(
-            json.dumps([f.to_dict() for f in findings], indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        _atomic_write(path, json.dumps([f.to_dict() for f in findings], indent=2, ensure_ascii=False))
         return path
 
     def update_finding(self, finding: Finding) -> Path:
         directory = self._dir(finding.assessment_id, "findings")
         path = directory / f"{_safe_id(finding.finding_id, 'finding_id')}.json"
-        path.write_text(json.dumps(finding.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+        _atomic_write(path, json.dumps(finding.to_dict(), indent=2, ensure_ascii=False))
         return path
 
     def get_finding(self, assessment_id: str, finding_id: str) -> Finding:
@@ -335,7 +358,7 @@ class AssessmentStore:
     # -- request / cancellation ---------------------------------------
     def save_request(self, assessment_id: str, request: Dict[str, Any]) -> Path:
         path = self.assessment_dir(assessment_id) / "request.json"
-        path.write_text(json.dumps(request, indent=2, ensure_ascii=False), encoding="utf-8")
+        _atomic_write(path, json.dumps(request, indent=2, ensure_ascii=False))
         return path
 
     def load_request(self, assessment_id: str) -> Dict[str, Any]:
@@ -360,5 +383,5 @@ class AssessmentStore:
         md = directory / "report.md"
         md.write_text(markdown, encoding="utf-8")
         js = directory / f"report_{stamp}.json"
-        js.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        _atomic_write(js, json.dumps(payload, indent=2, ensure_ascii=False))
         return {"markdown": md, "json": js}
