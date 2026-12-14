@@ -8,7 +8,10 @@ execution probe with a fake process runner. No target traffic is generated.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -78,6 +81,20 @@ class SpecialistMatrixTests(unittest.TestCase):
                 with mock.patch.dict(os.environ, {"ARGUS_DETECT_TIMEOUT": "10"}):
                     detection = adapter.detect()
                 self.assertIsInstance(detection, dict)
+
+    def test_timeout_kills_descendants_and_returns(self):
+        """A helper process holding stdout must not wedge a timed-out task."""
+        adapter = ADAPTERS["ECHO"]({})
+        script = (
+            "import subprocess, sys, time; "
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+            "time.sleep(0.3)"
+        )
+        started = time.monotonic()
+        outcome = adapter.run_process([sys.executable, "-c", script], timeout=3)
+        elapsed = time.monotonic() - started
+        self.assertTrue(outcome.timed_out)
+        self.assertLess(elapsed, 10)
 
     def test_no_operational_data_written_to_toolkit(self):
         with tempfile.TemporaryDirectory() as tmp:

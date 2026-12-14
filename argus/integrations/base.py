@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import uuid
@@ -110,6 +111,33 @@ class IntegrationResult:
             "exit_code": self.exit_code,
             "error": self.error,
         }
+
+
+def _kill_and_collect(process: subprocess.Popen) -> tuple[str, str]:
+    """Kill the whole child process group and collect output without hanging.
+
+    Tools such as SpiderFoot spawn helpers that can keep the stdout pipe open
+    after the main process dies. A bare ``communicate()`` would then block
+    forever, so the wait is bounded and the pipes are closed on failure.
+    """
+    try:
+        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+    except (OSError, AttributeError):  # pragma: no cover - platform specific
+        try:
+            process.kill()
+        except OSError:
+            pass
+    try:
+        stdout, stderr = process.communicate(timeout=5)
+        return stdout or "", stderr or ""
+    except subprocess.TimeoutExpired:
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        return "", ""
 
 
 def redact_argv(argv: List[str]) -> List[str]:
@@ -320,6 +348,7 @@ class BaseIntegration(ABC):
                 encoding="utf-8",
                 errors="replace",
                 shell=False,
+                start_new_session=True,
             )
         except FileNotFoundError as exc:
             raise IntegrationNotAvailable(
@@ -335,7 +364,15 @@ class BaseIntegration(ABC):
             self._active[exec_id] = process
             already_cancelled = exec_id in self._cancel_requested
         if already_cancelled:
-            process.kill()
+            stdout, stderr = _kill_and_collect(process)
+            return ProcessOutcome(
+                argv=resolved,
+                exit_code=-1,
+                stdout=stdout,
+                stderr=(stderr or "") + f"\n[{self.name}] cancelled by operator",
+                cancelled=True,
+                error="cancelled by operator",
+            )
         try:
             # Poll in short slices so an operator cancel lands promptly even
             # when nobody on another thread kills the process directly.
@@ -347,8 +384,7 @@ class BaseIntegration(ABC):
                     with self._lock:
                         cancelled = exec_id in self._cancel_requested
                     if cancelled:
-                        process.kill()
-                        stdout, stderr = process.communicate()
+                        stdout, stderr = _kill_and_collect(process)
                         return ProcessOutcome(
                             argv=resolved,
                             exit_code=-1,
@@ -359,8 +395,7 @@ class BaseIntegration(ABC):
                         )
                     # Wall-clock guard against a wedged communicate() slice.
                     if time.monotonic() > deadline:
-                        process.kill()
-                        stdout, stderr = process.communicate()
+                        stdout, stderr = _kill_and_collect(process)
                         return ProcessOutcome(
                             argv=resolved,
                             exit_code=-1,
