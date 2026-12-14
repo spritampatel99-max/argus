@@ -205,9 +205,10 @@ def match_identity(manifest: Dict[str, Any], identity: Dict[str, Any]) -> Dict[s
     vendor_match = bool(vendor and expected_vendor and (vendor in expected_vendor or expected_vendor in vendor))
 
     capacity = identity.get("capacity_gb")
-    tolerance = float(expected.get("capacity_tolerance_gb") or 0)
     try:
-        capacity_match = capacity is not None and abs(float(capacity) - float(expected.get("capacity_gb"))) <= tolerance
+        expected_capacity = float(expected.get("capacity_gb") or 0)
+        tolerance = float(expected.get("capacity_tolerance_gb") or 0)
+        capacity_match = capacity is not None and abs(float(capacity) - expected_capacity) <= tolerance
     except (TypeError, ValueError):
         capacity_match = False
 
