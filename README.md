@@ -24,18 +24,11 @@
 | 🤖 **Any LLM — or none** | Deterministic core runs fully offline. Add any LLM brain you like (below). |
 
 ## At a glance
-
 | Area | Count | Details |
 |------|------:|---------|
-| Multi-specialist agents | **5** | ATHENA, HERMES, ECHO, VIGIL, VANGUARD |
-| Specialist operations | **15** | `methodology`, `triage_guidance`, `report_guidance`, `passive_intel`, `active_intel`, `username_lookup`, `template_scan`, `tech_scan`, `exposure_scan`, `misconfig_scan`, `cve_scan`, `tls_scan`, `network_scan`, `app_assessment`, `exploit_validation` |
-| Assessment profiles | **8** | `methodology`, `osint`, `recon`, `web`, `external`, `full`, `validate`, `custom` |
-| Native agent profiles | **14** | `recon`, `web`, `api`, `ad`, `creds`, `privesc`, `cloud`, `wireless`, `blue`, `network`, `payload`, `shell`, `owasp`, `full` |
-| Native skill packs | **11** | `ad` (16), `blue` (11), `cloud` (13), `creds` (14), `network` (11), `payload` (8), `privesc` (17), `recon` (18), `shell` (14), `web` (25), `wireless` (9) |
-| Native skills | **156** | Runnable skills across the 11 packs (`python main.py skills`) |
-| ATHENA capability categories | **11** | 48 mapped Claude-BugHunter skill refs + 44 Argus-authored checklist items |
-| Supported target types | **10** | `domain`, `hostname`, `url`, `ip`, `cidr`, `asn`, `email`, `username`, `repo`, `path` |
-| Report formats | **4** | Markdown, JSON, styled HTML, SARIF 2.1.0 |
+| Multi-specialist agents / operations | **5 / 15** | ATHENA, HERMES, ECHO, VIGIL, VANGUARD; `methodology, triage_guidance, report_guidance, passive_intel, active_intel, username_lookup, template_scan, tech_scan, exposure_scan, misconfig_scan, cve_scan, tls_scan, network_scan, app_assessment, exploit_validation` |
+| Profiles / native skills | **8 / 14 / 11 packs / 156** | Assessment profiles: `methodology, osint, recon, web, external, full, validate, custom`; native agents: `recon, web, api, ad, creds, privesc, cloud, wireless, blue, network, payload, shell, owasp, full`; packs `ad(16), blue(11), cloud(13), creds(14), network(11), payload(8), privesc(17), recon(18), shell(14), web(25), wireless(9)` (`python main.py skills`) |
+| ATHENA / target types / reports | **11 / 10 / 4** | ATHENA categories: 48 mapped Claude-BugHunter skill refs + 44 Argus-authored checklist items; targets: `domain, hostname, url, ip, cidr, asn, email, username, repo, path`; formats: Markdown, JSON, styled HTML, SARIF 2.1.0 |
 
 ## 🚀 Quick start (2 minutes)
 
