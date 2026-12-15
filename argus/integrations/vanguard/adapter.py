@@ -93,6 +93,8 @@ class VanguardIntegration(BaseIntegration):
     def detect(self) -> Dict[str, Any]:
         binary = self.binary()
         path = self.which(binary)
+        docker_required = bool(self.config.get("require_docker", True))
+        llm_required = bool(self.config.get("require_llm_env", True))
         result: Dict[str, Any] = {
             "name": self.name,
             "installed": bool(path),
@@ -100,8 +102,8 @@ class VanguardIntegration(BaseIntegration):
             "type": "AI agent (Docker sandbox)",
             "version": "",
             "path": path or "",
-            "docker": {"required": bool(self.config.get("require_docker", True)), "ok": False},
-            "llm": {"required": bool(self.config.get("require_llm_env", True)), "ok": False},
+            "docker": {"required": docker_required, "ok": False},
+            "llm": {"required": llm_required, "ok": False},
             "dependencies": [],
             "message": "",
             "upstream": self.upstream,
@@ -131,8 +133,8 @@ class VanguardIntegration(BaseIntegration):
             result["stderr_tail"] = (outcome.stderr or "")[-500:]
             return result
 
-        docker_ok = True
-        if bool(self.config.get("require_docker", True)):
+        docker_ok = not docker_required
+        if docker_required:
             docker_path = shutil.which("docker")
             docker_ok = False
             if docker_path:
@@ -152,15 +154,18 @@ class VanguardIntegration(BaseIntegration):
                 )
                 result["action"] = "Start Docker Desktop/engine, or disable require_docker only if you know Strix can run."
                 return result
+        else:
+            result["docker"]["ok"] = False
+            result["docker"]["message"] = "Docker check skipped (require_docker=false)."
 
         llm_ok, missing, present = self._llm_env_status()
         result["llm"] = {
-            "required": bool(self.config.get("require_llm_env", True)),
+            "required": llm_required,
             "ok": llm_ok,
             "present": present,
             "missing": missing,
         }
-        if bool(self.config.get("require_llm_env", True)) and not llm_ok:
+        if llm_required and not llm_ok:
             result["message"] = (
                 "Strix LLM provider environment is incomplete. Set "
                 + ", ".join(missing)
@@ -168,9 +173,11 @@ class VanguardIntegration(BaseIntegration):
             )
             result["action"] = "Configure STRIX_LLM (and LLM_API_BASE/LLM_API_KEY) in the environment; never commit keys."
             return result
+        if not llm_required and not llm_ok:
+            result["llm"]["message"] = "LLM check skipped/optional (require_llm_env=false)."
 
-        result["ready"] = docker_ok and llm_ok
-        result["message"] = "Strix CLI, Docker and LLM configuration detected."
+        result["ready"] = (docker_ok or not docker_required) and (llm_ok or not llm_required)
+        result["message"] = "Strix CLI detected; required runtime checks passed."
         return result
 
     def capabilities(self) -> Dict[str, Any]:

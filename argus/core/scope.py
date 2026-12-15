@@ -230,7 +230,13 @@ def _entry_matches(value: Target, entry: str) -> bool:
 
     net = _network(entry_host)
     if net is not None:
-        return False  # an IP range entry does not authorize a hostname
+        # An IP/CIDR allow-list entry authorizes an IP-literal host (including
+        # URL/hostname targets whose host is that IP). It does NOT authorize a
+        # DNS name just because it might resolve to that IP.
+        try:
+            return ipaddress.ip_address(host) in net
+        except ValueError:
+            return False
     return host == entry_host or host.endswith("." + entry_host)
 
 

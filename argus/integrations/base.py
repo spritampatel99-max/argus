@@ -646,4 +646,16 @@ class BaseIntegration(ABC):
                     return json.loads(cleaned[start : end + 1])
                 except json.JSONDecodeError:
                     continue
+        # JSON Lines / NDJSON: one object per line (SpiderFoot -o json, etc.).
+        lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+        if len(lines) > 1:
+            items: List[Any] = []
+            for line in lines:
+                try:
+                    items.append(json.loads(line))
+                except json.JSONDecodeError:
+                    items = []
+                    break
+            if items:
+                return items
         raise IntegrationExecutionFailed("upstream output was not valid JSON")
