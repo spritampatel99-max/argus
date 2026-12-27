@@ -1,8 +1,8 @@
 # 🛡️ Argus — the security tester that thinks before it clicks
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests: 168 passing](https://img.shields.io/badge/Tests-168%20passing-brightgreen.svg)](#)
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-yellow.svg)](#)
+[![Tests: 173 passing](https://img.shields.io/badge/Tests-173%20passing-brightgreen.svg)](#)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-yellow.svg)](#)
 [![5 specialist agents](https://img.shields.io/badge/Specialists-5%20agents-orange.svg)](#the-five-specialists)
 
 > **Point Argus at a lab you own. It scans, probes, learns from failures,
@@ -28,7 +28,7 @@
 |------|------:|---------|
 | Multi-specialist agents / operations | **5 / 15** | ATHENA, HERMES, ECHO, VIGIL, VANGUARD; `methodology, triage_guidance, report_guidance, passive_intel, active_intel, username_lookup, template_scan, tech_scan, exposure_scan, misconfig_scan, cve_scan, tls_scan, network_scan, app_assessment, exploit_validation` |
 | Profiles / native skills | **8 / 14 / 11 packs / 156** | Assessment profiles: `methodology, osint, recon, web, external, full, validate, custom`; native agents: `recon, web, api, ad, creds, privesc, cloud, wireless, blue, network, payload, shell, owasp, full`; packs `ad(16), blue(11), cloud(13), creds(14), network(11), payload(8), privesc(17), recon(18), shell(14), web(25), wireless(9)` (`python main.py skills`) |
-| ATHENA / target types / reports | **11 / 10 / 4** | ATHENA categories: 48 mapped Claude-BugHunter skill refs + 44 Argus-authored checklist items; targets: `domain, hostname, url, ip, cidr, asn, email, username, repo, path`; formats: Markdown, JSON, styled HTML, SARIF 2.1.0 |
+| ATHENA / target types / reports | **11 / 10 / 4** | ATHENA categories: 48 mapped Claude-BugHunter skill refs + 44 Argus-authored checklist items; targets: `domain, hostname, url, ip, cidr, asn, email, username, repo, path`; formats: Markdown, JSON, styled HTML, SARIF 2.1.0; **v4.1.0**: signed-template guard (Nuclei), Sherlock `--no-txt`, Strix `--instruction-file` + `--target-list` |
 
 ## 🚀 Quick start (2 minutes)
 

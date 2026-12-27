@@ -1,6 +1,6 @@
 # Argus Build Status
 
-Last updated: 2026-12-14
+Last updated: 2026-12-27
 
 ## Implemented
 
@@ -19,7 +19,7 @@ Last updated: 2026-12-14
   (ATHENA, HERMES, ECHO, VIGIL, VANGUARD), registry, profiles, orchestrator, CLI.
 - Additive CLI: `integrations list|detect|capabilities|test|config`,
   `specialists`, and `assessment run|list|status|show|cancel|findings|evidence|audit|report|triage|compare|prune`.
-- Packaging (`pyproject.toml`, `argus` console script, version 4.0.0),
+- Packaging (`pyproject.toml`, `argus` console script, version 4.1.0),
   GitHub Actions CI (Ubuntu+Windows), and ruff/mypy configuration.
 - Finding triage (`assessment triage`), SARIF export, styled HTML reports,
   cross-assessment diff (`assessment compare`), hash-chained audit log
@@ -40,7 +40,7 @@ Last updated: 2026-12-14
 
 ## Verified
 
-- [x] `python3 -m unittest discover -s tests -q` → 164 tests pass (incl. 5-round specialist ladder, 14 new API/LLM + hardening tests in `tests/test_api_security.py`; loopback smoke of new skills verified)
+- [x] `python3 -m unittest discover -s tests -q` → 173 tests pass (5 skipped) (incl. 5-round specialist ladder, 14 new API/LLM + hardening tests in `tests/test_api_security.py`; loopback smoke of new skills verified)
 - [x] `ruff check argus main.py tests` and `mypy argus/core argus/integrations` clean;
       `pip wheel .` builds an installable wheel with the `argus` console script
 - [x] `python main.py integrations list --detect` lists all five specialists

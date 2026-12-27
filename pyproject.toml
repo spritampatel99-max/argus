@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "argus"
-version = "4.0.0"
+version = "4.1.0"
 description = "Argus pentest automation toolkit with multi-specialist integrations (ATHENA, HERMES, ECHO, VIGIL, VANGUARD)"
 readme = "README.md"
 requires-python = ">=3.9"
