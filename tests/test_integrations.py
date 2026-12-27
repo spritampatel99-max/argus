@@ -1592,6 +1592,136 @@ class AdapterDepthTests(unittest.TestCase):
             adapter.execute(task)
             self.assertIn("--print-all", seen["argv"])
 
+    def test_echo_no_txt_flag_default_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AssessmentStore(Path(tmp))
+            seen = {}
+
+            def runner(argv, timeout, cwd, env):
+                seen["argv"] = list(argv)
+                return ProcessOutcome(argv=argv, exit_code=0, stdout="", stderr="")
+
+            adapter = EchoIntegration(
+                {"binary": sys.executable, "timeout_seconds": 60},
+                store=store,
+                runner=runner,
+            )
+            task = make_task(
+                "ECHO", "username_lookup", Target(TargetType.USERNAME, "alice"),
+            )
+            result = adapter.execute(task)
+            self.assertEqual(result.status, "completed")
+            self.assertIn("--no-txt", seen["argv"])
+            self.assertTrue(result.metadata["command"]["no_txt"])
+
+    def test_vigil_unsigned_javascript_template_blocked_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AssessmentStore(Path(tmp))
+            templates_dir = Path(tmp) / "templates"
+            templates_dir.mkdir()
+            (templates_dir / "js.yaml").write_text(
+                "id: js-test\njavascript:\n  - code: |\n      x\n", encoding="utf-8"
+            )
+
+            def runner(argv, timeout, cwd, env):
+                raise AssertionError("nuclei must not run for unsigned js templates")
+
+            adapter = VigilIntegration(
+                {
+                    "binary": sys.executable,
+                    "timeout_seconds": 60,
+                    "templates_dir": str(templates_dir),
+                    "profiles": {"custom": {"templates": ["js.yaml"]}},
+                },
+                store=store,
+                runner=runner,
+            )
+            task = make_task(
+                "VIGIL",
+                "template_scan",
+                Target(TargetType.IP, "127.0.0.1"),
+                settings={"profile": "custom"},
+                risk=RiskLevel.ACTIVE,
+            )
+            result = adapter.execute(task)
+            self.assertEqual(result.status, "blocked")
+            self.assertIn("unsigned", result.summary.lower())
+
+    def test_vigil_unsigned_allowed_when_explicitly_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AssessmentStore(Path(tmp))
+            templates_dir = Path(tmp) / "templates"
+            templates_dir.mkdir()
+            (templates_dir / "js.yaml").write_text(
+                "id: js-test\njavascript:\n  - code: |\n      x\n", encoding="utf-8"
+            )
+            seen = {}
+
+            def runner(argv, timeout, cwd, env):
+                seen["argv"] = list(argv)
+                Path(argv[argv.index("-o") + 1]).write_text("", encoding="utf-8")
+                return ProcessOutcome(argv=argv, exit_code=0, stdout="", stderr="")
+
+            adapter = VigilIntegration(
+                {
+                    "binary": sys.executable,
+                    "timeout_seconds": 60,
+                    "templates_dir": str(templates_dir),
+                    "profiles": {"custom": {"templates": ["js.yaml"]}},
+                    "require_signed_templates": False,
+                },
+                store=store,
+                runner=runner,
+            )
+            task = make_task(
+                "VIGIL",
+                "template_scan",
+                Target(TargetType.IP, "127.0.0.1"),
+                settings={"profile": "custom"},
+                risk=RiskLevel.ACTIVE,
+            )
+            result = adapter.execute(task)
+            self.assertEqual(result.status, "completed")
+            self.assertNotIn("-dut", seen["argv"])
+            self.assertFalse(result.metadata["command"]["require_signed_templates"])
+
+    def test_vanguard_instruction_file_and_target_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AssessmentStore(Path(tmp))
+            seen = {}
+
+            def runner(argv, timeout, cwd, env):
+                seen["argv"] = list(argv)
+                runs = Path(cwd) / "strix_runs" / "run99"
+                runs.mkdir(parents=True)
+                (runs / "vulnerabilities.json").write_text("[]", encoding="utf-8")
+                return ProcessOutcome(argv=argv, exit_code=0, stdout="", stderr="")
+
+            adapter = VanguardIntegration(
+                {"binary": sys.executable, "timeout_seconds": 300},
+                store=store,
+                runner=runner,
+            )
+            adapter.detect = lambda: {"name": "VANGUARD", "ready": True, "message": "stub"}
+            adapter._instruction_file_supported = True
+            task = make_task(
+                "VANGUARD", "app_assessment", Target(TargetType.URL, "http://127.0.0.1"),
+                settings={"target_list": ["http://127.0.0.1", "http://127.0.0.1/admin"]},
+                risk=RiskLevel.ACTIVE,
+            )
+            result = adapter.execute(task)
+            self.assertEqual(result.status, "completed")
+            self.assertIn("--target-list", seen["argv"])
+            self.assertIn("--instruction-file", seen["argv"])
+            self.assertIsNotNone(result.metadata["command"]["instruction_file"])
+            self.assertEqual(
+                result.metadata["command"]["extra_targets"],
+                ["http://127.0.0.1", "http://127.0.0.1/admin"],
+            )
+            self.assertEqual(
+                result.metadata["command"]["strix_view_command"], "strix view run99"
+            )
+
     def test_vanguard_resume_and_spent_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = AssessmentStore(Path(tmp))

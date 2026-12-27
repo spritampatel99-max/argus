@@ -251,6 +251,82 @@ class VanguardIntegration(BaseIntegration):
             parts.append("Additional operator instructions: " + custom[:2000])
         return "\n".join(parts)
 
+    def _athena_checklist_text(self, task: TaskSpec) -> str:
+        """ATHENA capability-map checklists for configured categories.
+
+        Config: ``instruction_file_categories`` (list, default web_security).
+        Falls back to the task's ``instruction_categories`` setting. Returns ""
+        when no categories match; never executes upstream skill content.
+        """
+        configured = self.config.get("instruction_file_categories")
+        wanted = task.settings.get("instruction_categories") or configured
+        if isinstance(wanted, str):
+            wanted_list = [c.strip() for c in wanted.split(",") if c.strip()]
+        elif isinstance(wanted, list):
+            wanted_list = [str(c).strip() for c in wanted if str(c).strip()]
+        else:
+            wanted_list = []
+        if not wanted_list:
+            return ""
+        # Reuse ATHENA's own loader (read-only YAML parse of bundled map).
+        try:
+            from ..athena.adapter import AthenaIntegration
+
+            athena = AthenaIntegration(config={}, store=self.store)
+            categories = (athena.capability_map() or {}).get("categories") or {}
+        except Exception:
+            return ""
+        blocks: List[str] = []
+        for name in wanted_list:
+            entry = categories.get(name) if isinstance(categories, dict) else None
+            if not isinstance(entry, dict):
+                continue
+            checklist = entry.get("checklist") or []
+            if checklist:
+                steps = "\n".join(f"- {str(s)[:300]}" for s in checklist[:20])
+                blocks.append(f"ATHENA checklist ({name}):\n{steps}")
+        return "\n\n".join(blocks)
+
+    def _write_instruction_file(self, task: TaskSpec, workdir: Path) -> Optional[Path]:
+        """Write the full instruction (base + ATHENA checklist) to a file.
+
+        Strix >= 1.8 supports ``--instruction-file``; older builds need the
+        inline ``--instruction`` string, which the caller falls back to.
+        """
+        text = self._instruction(task)
+        checklist = self._athena_checklist_text(task)
+        if checklist:
+            text = text + "\n\n" + checklist
+        path = workdir / "strix_instruction.txt"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text + "\n", encoding="utf-8")
+        except OSError:
+            return None
+        return path
+
+    def _supports_instruction_file(self) -> bool:
+        """Probe `strix --help` once (cached); safe default False.
+
+        Short-circuits when a test runner is injected so unit tests never
+        trigger an extra process invocation.
+        """
+        cached = getattr(self, "_instruction_file_supported", None)
+        if cached is not None:
+            return bool(cached)
+        supported = False
+        if self._runner is None:
+            try:
+                outcome = self.run_process(
+                    [self.binary(), "--help"], timeout=self.detect_timeout()
+                )
+                text = (outcome.stdout or "") + (outcome.stderr or "")
+                supported = "--instruction-file" in text
+            except Exception:
+                supported = False
+        self._instruction_file_supported = supported
+        return supported
+
     def _new_run_dir(self, runs_dir: Path, before: set) -> Optional[Path]:
         if not runs_dir.is_dir():
             return None
@@ -394,6 +470,19 @@ class VanguardIntegration(BaseIntegration):
         ).strip()
         if resume_run and not resume_run.replace("-", "").replace("_", "").isalnum():
             raise IntegrationNotAvailable(f"VANGUARD refused resume run name: {resume_run!r}")
+        instruction_file: Optional[Path] = None
+        use_instruction_file = bool(
+            task.settings.get("use_instruction_file", self.config.get("use_instruction_file", True))
+        )
+        # P1: --target-list from the task setting beats single --target when
+        # the operator supplies multiple in-scope targets.
+        target_list_raw = task.settings.get("target_list")
+        extra_targets: List[str] = []
+        if isinstance(target_list_raw, list):
+            extra_targets = [str(t).strip() for t in target_list_raw if str(t).strip()]
+        elif isinstance(target_list_raw, str) and target_list_raw.strip():
+            extra_targets = [t.strip() for t in target_list_raw.split(",") if t.strip()]
+
         if resume_run:
             # --resume picks up the original run (targets included); Strix
             # refuses to combine it with --target.
@@ -408,16 +497,33 @@ class VanguardIntegration(BaseIntegration):
         else:
             argv = [
                 binary,
-                "--target",
-                task.target.value,
                 "--non-interactive",
                 "--scan-mode",
                 scan_mode,
                 "--max-turns",
                 str(max_turns),
-                "--instruction",
-                self._instruction(task),
             ]
+            if extra_targets:
+                list_path = workdir / "targets.txt"
+                try:
+                    list_path.parent.mkdir(parents=True, exist_ok=True)
+                    list_path.write_text(
+                        "\n".join(extra_targets) + "\n", encoding="utf-8"
+                    )
+                    argv.extend(["--target-list", str(list_path)])
+                except OSError:
+                    argv.extend(["--target", task.target.value])
+            else:
+                argv.extend(["--target", task.target.value])
+            if use_instruction_file:
+                candidate = self._write_instruction_file(task, workdir)
+                if candidate is not None and self._supports_instruction_file():
+                    instruction_file = candidate
+                    argv.extend(["--instruction-file", str(candidate)])
+                else:
+                    argv.extend(["--instruction", self._instruction(task)])
+            else:
+                argv.extend(["--instruction", self._instruction(task)])
         if max_budget is not None:
             argv.extend(["--max-budget", f"{max_budget:.2f}"])
 
@@ -463,7 +569,11 @@ class VanguardIntegration(BaseIntegration):
             "run_dir": str(run_dir) if run_dir else "",
             "resume_run": resume_run or None,
             "llm_env_present": self._llm_env_status()[2],
+            "instruction_file": str(instruction_file) if instruction_file else None,
+            "extra_targets": extra_targets,
         }
+        if run_dir is not None:
+            command_meta["strix_view_command"] = f"strix view {run_dir.name}"
 
         if getattr(outcome, "cancelled", False):
             return IntegrationResult(

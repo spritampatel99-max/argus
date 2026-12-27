@@ -226,6 +226,11 @@ class EchoIntegration(BaseIntegration):
         print_all = bool(task.settings.get("print_all") or self.config.get("print_all", False))
         if print_all:
             argv.append("--print-all")
+        # Sherlock >= 0.16: --no-txt stops stray .txt side-output files in the
+        # evidence dir. Task setting wins over config; default on.
+        no_txt = task.settings.get("no_txt", self.config.get("no_txt", True))
+        if bool(no_txt):
+            argv.append("--no-txt")
 
         outcome = self.run_process(
             argv, timeout=timeout, cwd=workdir, execution_id=task.task_id
@@ -276,6 +281,7 @@ class EchoIntegration(BaseIntegration):
             "request_timeout_seconds": request_timeout,
             "third_party_requests": True,
             "print_all": print_all,
+            "no_txt": bool(no_txt),
         }
         if getattr(outcome, "cancelled", False):
             return IntegrationResult(

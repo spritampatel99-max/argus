@@ -32,6 +32,14 @@ from ..base import (
 _SEVERITIES = {"info", "low", "medium", "high", "critical", "unknown"}
 _SAFE_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,120}$")
 _URL_HOST = re.compile(r"^[a-z]+://([^/:\s]+)", re.IGNORECASE)
+# Nuclei >= 3.11 silently skips unsigned `javascript:` (and, since 3.0,
+# unsigned `code:`) templates.  We scan template YAML for those protocol
+# keys plus the signed-template digest marker.
+_SIGNED_PROTOCOLS = {"javascript", "code"}
+_PROTOCOL_KEY = re.compile(
+    r"^\s*(javascript|code)\s*:\s*(?:[{}\[\]|&>!\"']|$)", re.MULTILINE
+)
+_DIGEST_MARKER = re.compile(r"^\s*#?\s*digest\s*:", re.MULTILINE)
 
 _OPERATION_PROFILE = {
     "template_scan": None,
@@ -189,9 +197,37 @@ class VigilIntegration(BaseIntegration):
         profiles = self.config.get("profiles") or {}
         if not isinstance(profiles, dict):
             errors.append("vigil.profiles must be a mapping")
+        if not isinstance(self.config.get("require_signed_templates", True), bool):
+            errors.append("vigil.require_signed_templates must be a boolean")
         if not self.which(self.binary()):
             warnings.append(f"Nuclei executable not found: {self.binary()}")
         return {"valid": not errors, "errors": errors, "warnings": warnings}
+
+    # -- signed-template guard -----------------------------------------
+    @staticmethod
+    def _template_protocol_scan(path: Path) -> Dict[str, Any]:
+        """Best-effort scan: which signed-protocols a template uses, signed?"""
+        info: Dict[str, Any] = {"protocols": [], "signed": False}
+        try:
+            text = read_capped(path)
+        except OSError:
+            return info
+        if _DIGEST_MARKER.search(text):
+            info["signed"] = True
+        info["protocols"] = sorted({m.group(1).lower() for m in _PROTOCOL_KEY.finditer(text)})
+        return info
+
+    def _signed_template_report(self, templates: List[str]) -> Dict[str, Any]:
+        """Classify explicit templates; unsigned code/javascript is a refusal
+        when require_signed_templates is on (Nuclei would skip them silently)."""
+        per_template: Dict[str, Dict[str, Any]] = {}
+        unsigned: List[str] = []
+        for item in templates:
+            scan = self._template_protocol_scan(Path(item))
+            per_template[Path(item).name] = scan
+            if scan["protocols"] and not scan["signed"]:
+                unsigned.append(Path(item).name)
+        return {"templates": per_template, "unsigned_signed_protocols": unsigned}
 
     # -- selection -----------------------------------------------------
     def _templates_dir(self) -> Optional[Path]:
@@ -297,6 +333,17 @@ class VigilIntegration(BaseIntegration):
             raise IntegrationNotAvailable(
                 "VIGIL needs a profile with tags/templates; refusing a full-template run"
             )
+        require_signed = task.settings.get(
+            "require_signed_templates", self.config.get("require_signed_templates", True)
+        )
+        signed_report = self._signed_template_report(templates)
+        if require_signed and signed_report["unsigned_signed_protocols"]:
+            raise IntegrationNotAvailable(
+                "VIGIL refused unsigned code/javascript template(s): "
+                + ", ".join(signed_report["unsigned_signed_protocols"])
+                + ". Sign them with 'nuclei -sign -t <file>' or set "
+                "vigil.require_signed_templates=false to allow them explicitly."
+            )
 
         timeout = int(
             task.settings.get("timeout_seconds")
@@ -350,6 +397,16 @@ class VigilIntegration(BaseIntegration):
             argv.append("-no-interactsh")
         if bool(self.config.get("omit_raw", True)):
             argv.append("-omit-raw")
+        if require_signed:
+            # Fail loudly instead of silently skipping unsigned templates.
+            argv.append("-dut")
+        if templates and any(
+            "code" in (signed_report["templates"].get(Path(t).name, {}).get("protocols") or [])
+            for t in templates
+        ):
+            # Unsigned code templates are disabled by Nuclei unless -code is
+            # set; only enable it for explicitly configured code templates.
+            argv.append("-code")
 
         outcome = self.run_process(
             argv, timeout=timeout, cwd=workdir, execution_id=task.task_id
@@ -399,6 +456,8 @@ class VigilIntegration(BaseIntegration):
             "tags": tags,
             "templates": [Path(item).name for item in templates],
             "template_hashes": template_hashes,
+            "template_signed": signed_report,
+            "require_signed_templates": bool(require_signed),
             "severities": severities,
             "rate_limit": rate_limit,
             "concurrency": concurrency,

@@ -117,6 +117,7 @@ DEFAULT_INTEGRATIONS: Dict[str, Any] = {
             "request_timeout_seconds": 20,
             "local_site_data": True,
             "max_sites": 0,
+            "no_txt": True,
         },
         "vigil": {
             "enabled": True,
@@ -125,6 +126,7 @@ DEFAULT_INTEGRATIONS: Dict[str, Any] = {
             "rate_limit": 25,
             "concurrency": 10,
             "request_timeout": 10,
+            "require_signed_templates": True,
             "severities": ["low", "medium", "high", "critical"],
             "profiles": {
                 "exposure": {"tags": ["exposure", "misconfig", "tech"]},
@@ -142,6 +144,8 @@ DEFAULT_INTEGRATIONS: Dict[str, Any] = {
             "binary": "strix",
             "timeout_seconds": 3600,
             "scan_mode": "standard",
+            "use_instruction_file": True,
+            "instruction_file_categories": ["web_security"],
             "max_turns": 60,
             "require_docker": True,
             "require_llm_env": True,
